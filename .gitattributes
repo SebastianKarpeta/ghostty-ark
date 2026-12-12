@@ -28,6 +28,10 @@ Makefile text eol=lf
 # Text data files - always LF (embedded in Zig, parsed with \n split)
 *.txt text eol=lf
 
+# Translations - always LF (gettext tooling runs on Linux)
+*.po text eol=lf
+*.pot text eol=lf
+
 # Windows resource files - preserve as-is (native Windows tooling)
 *.rc -text
 *.manifest -text

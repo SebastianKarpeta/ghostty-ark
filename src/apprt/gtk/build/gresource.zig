@@ -58,6 +58,7 @@ pub const blueprints: []const Blueprint = &.{
     .{ .major = 1, .minor = 5, .name = "config-errors-dialog" },
     .{ .major = 1, .minor = 5, .name = "title-dialog" },
     .{ .major = 1, .minor = 5, .name = "tab-color-dialog" },
+    .{ .major = 1, .minor = 5, .name = "merge-tabs-dialog" },
 };
 
 /// CSS files in css_path

@@ -1,0 +1,29 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $GhosttyMergeTabsDialog: Adw.AlertDialog {
+  heading: _("Merge Tabs");
+  body: _("Select at least two tabs. They are combined into one tab as splits; the current tab keeps its place.");
+  close-response: "cancel";
+  default-response: "right";
+
+  responses [
+    cancel: _("Cancel"),
+    down: _("Stack Vertically") disabled,
+    right: _("Side by Side") suggested disabled,
+  ]
+
+  extra-child: ScrolledWindow {
+    hscrollbar-policy: never;
+    propagate-natural-height: true;
+    max-content-height: 360;
+
+    ListBox list {
+      selection-mode: none;
+
+      styles [
+        "boxed-list",
+      ]
+    }
+  };
+}

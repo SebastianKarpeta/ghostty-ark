@@ -25,6 +25,7 @@ template $GhosttyWindow: Adw.ApplicationWindow {
     notify::open => $overview_notify_open();
     view: tab_view;
     enable-new-tab: true;
+    secondary-menu: tab_overview_menu;
     inverted: bind template.tabs-inverted;
     // Disable the title buttons (close, maximize, minimize, ...)
     // *inside* the tab overview if CSDs are disabled.
@@ -245,6 +246,11 @@ menu main_menu {
       action: "win.close-tab";
       target: "this";
     }
+
+    item {
+      label: _("Merge Tabs…");
+      action: "win.merge-tabs";
+    }
   }
 
   section {
@@ -336,6 +342,13 @@ menu main_menu {
   }
 }
 
+menu tab_overview_menu {
+  item {
+    label: _("Merge Tabs…");
+    action: "win.merge-tabs";
+  }
+}
+
 menu tab_context_menu {
   item {
     label: _("Change Tab Title…");
@@ -345,5 +358,10 @@ menu tab_context_menu {
   item {
     label: _("Change Tab Color…");
     action: "win.prompt-context-tab-color";
+  }
+
+  item {
+    label: _("Merge Tabs…");
+    action: "win.merge-context-tab";
   }
 }

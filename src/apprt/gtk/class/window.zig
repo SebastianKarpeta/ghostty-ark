@@ -1,4 +1,5 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const build_config = @import("../../../build_config.zig");
 const assert = @import("../../../quirks.zig").inlineAssert;
 const adw = @import("adw");
@@ -30,6 +31,7 @@ const CommandPalette = @import("command_palette.zig").CommandPalette;
 const WeakRef = @import("../weak_ref.zig").WeakRef;
 const TitleDialog = @import("title_dialog.zig").TitleDialog;
 const TabColorDialog = @import("tab_color_dialog.zig").TabColorDialog;
+const MergeTabsDialog = @import("merge_tabs_dialog.zig").MergeTabsDialog;
 const Overrides = @import("Overrides.zig");
 
 const log = std.log.scoped(.gtk_ghostty_window);
@@ -402,6 +404,8 @@ pub const Window = extern struct {
             .init("prompt-tab-title", actionPromptTabTitle, null),
             .init("prompt-context-tab-title", actionPromptContextTabTitle, null),
             .init("prompt-context-tab-color", actionPromptContextTabColor, null),
+            .init("merge-tabs", actionMergeTabs, null),
+            .init("merge-context-tab", actionMergeContextTab, null),
             .init("prompt-window-title", actionPromptWindowTitle, null),
             .init("ring-bell", actionRingBell, null),
             .init("split-right", actionSplitRight, null),
@@ -637,6 +641,87 @@ pub const Window = extern struct {
         return true;
     }
 
+    /// Merge the given tabs into a single tab, preserving each tab's own
+    /// split layout. The first tab is the anchor: it keeps its title and
+    /// position and the other tabs are appended to it in the given
+    /// direction, then all splits are equalized. The other tabs close.
+    ///
+    /// Returns false if the selection is invalid (fewer than two distinct
+    /// tabs, or a tab not in this window). No terminal is closed: the
+    /// surfaces are moved, not recreated.
+    pub fn mergeTabs(
+        self: *Self,
+        tabs: []const *Tab,
+        direction: Surface.Tree.Split.Direction,
+    ) Allocator.Error!bool {
+        if (tabs.len < 2) return false;
+
+        const tab_view = self.private().tab_view;
+        for (tabs, 0..) |tab, i| {
+            const owner = ext.getAncestor(Self, tab.as(gtk.Widget)) orelse return false;
+            if (owner != self) return false;
+            if (tab.getSurfaceTree() == null) return false;
+            for (tabs[0..i]) |previous| if (previous == tab) return false;
+        }
+
+        // Closing a source tab can drop the last reference to its widget.
+        for (tabs) |tab| _ = tab.ref();
+        defer for (tabs) |tab| tab.unref();
+
+        const alloc = Application.default().allocator();
+        const anchor = tabs[0];
+
+        // Build the merged tree before touching any tab. The split always
+        // happens at the root so each tab becomes its own column/row.
+        var merged = try anchor.getSurfaceTree().?.clone(alloc);
+        defer merged.deinit();
+        for (tabs[1..]) |tab| {
+            const next = try merged.split(
+                alloc,
+                .root,
+                direction,
+                0.5,
+                tab.getSurfaceTree().?,
+            );
+            merged.deinit();
+            merged = next;
+        }
+
+        var equalized = try merged.equalize(alloc);
+        defer equalized.deinit();
+
+        // Empty the source tabs first: each one closes itself on an empty
+        // tree and the window disconnects its surface handlers. Doing this
+        // after setting the anchor tree would disconnect the handlers the
+        // anchor just connected for the moved surfaces. The surfaces stay
+        // alive because `equalized` holds references to them.
+        for (tabs[1..]) |tab| tab.getSplitTree().setTree(null);
+
+        const anchor_split = anchor.getSplitTree();
+        anchor_split.setTree(&equalized);
+
+        var it = equalized.iterator();
+        while (it.next()) |entry| entry.view.bindIsSplit(anchor_split);
+
+        tab_view.setSelectedPage(tab_view.getPage(anchor.as(gtk.Widget)));
+        return true;
+    }
+
+    /// Show the merge tabs dialog. `preselect` is checked initially in
+    /// addition to the selected tab.
+    fn promptMergeTabs(self: *Self, preselect: ?*Tab) void {
+        const priv = self.private();
+        const tab_view = priv.tab_view;
+        if (tab_view.getNPages() < 2) return;
+        // Reached from the tab overview menu: the dialog belongs over the tabs.
+        priv.tab_overview.setOpen(@intFromBool(false));
+        const dialog = MergeTabsDialog.new(self, preselect) catch |err| {
+            log.warn("unable to create merge tabs dialog err={}", .{err});
+            return;
+        };
+        dialog.present(self.as(gtk.Widget));
+    }
+
     pub fn toggleTabOverview(self: *Self) void {
         const priv = self.private();
         const tab_overview = priv.tab_overview;
@@ -753,6 +838,19 @@ pub const Window = extern struct {
             action_map.lookupAction("copy") orelse return,
         ) orelse return;
         action.setEnabled(@intFromBool(has_selection));
+    }
+
+    /// Merging needs at least two tabs.
+    fn syncMergeActions(self: *Self) void {
+        const enabled = self.private().tab_view.getNPages() >= 2;
+        const action_map = gobject.ext.cast(gio.ActionMap, self) orelse return;
+        for ([_][:0]const u8{ "merge-tabs", "merge-context-tab" }) |name| {
+            const action = gobject.ext.cast(
+                gio.SimpleAction,
+                action_map.lookupAction(name) orelse continue,
+            ) orelse continue;
+            action.setEnabled(@intFromBool(enabled));
+        }
     }
 
     fn toggleCssClass(self: *Self, class: [:0]const u8, value: bool) void {
@@ -1849,6 +1947,7 @@ pub const Window = extern struct {
         self: *Self,
     ) callconv(.c) void {
         const priv = self.private();
+        self.syncMergeActions();
         if (priv.tab_view.getNPages() == 0) {
             // If we have no pages left then we want to close window.
 
@@ -2115,6 +2214,24 @@ pub const Window = extern struct {
         const page = self.private().context_menu_page orelse return;
         const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
         self.promptTabColor(tab);
+    }
+
+    fn actionMergeTabs(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        self.promptMergeTabs(null);
+    }
+
+    fn actionMergeContextTab(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const page = self.private().context_menu_page orelse return;
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
+        self.promptMergeTabs(tab);
     }
 
     /// Adwaita menus omit GMenu icons; use a dialog of swatch buttons instead.
