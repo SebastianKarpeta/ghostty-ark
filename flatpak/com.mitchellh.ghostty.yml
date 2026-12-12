@@ -15,9 +15,9 @@ finish-args:
   - --socket=wayland
   # Allow user to specify additional config files in home by default
   - --filesystem=home:ro
-  # Use the host's ~/.config/ghostty instead of the per-app config dir
+  # Flatpak bind-mounts the host's ~/.config/ghostty over the per-app
+  # $XDG_CONFIG_HOME/ghostty, so the Flatpak shares the native config file
   - --filesystem=xdg-config/ghostty:create
-  - --unset-env=XDG_CONFIG_HOME
   # So we can escape the sandbox
   - --talk-name=org.freedesktop.Flatpak
 cleanup:
