@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
-"POT-Creation-Date: 2026-12-11 13:01+0100\n"
+"POT-Creation-Date: 2026-12-19 17:02+0100\n"
 "PO-Revision-Date: 2026-08-13 13:40+0300\n"
 "Last-Translator: reo101 <pavel.atanasov2001@gmail.com>\n"
 "Language-Team: Bulgarian <dict@ludost.net>\n"
@@ -48,7 +48,7 @@ msgstr "О, не."
 msgid "Unable to acquire an OpenGL context for rendering."
 msgstr "Неуспешно придобиване на OpenGL контекст за рендиране."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:96
+#: src/apprt/gtk/ui/1.0/surface.blp:91
 msgid ""
 "This terminal is in read-only mode. You can still view, select, and scroll "
 "through the content, but no input events will be sent to the running "
@@ -58,113 +58,113 @@ msgstr ""
 "селектирате и превъртате съдържанието, но към работещото приложение няма да "
 "бъдат изпращани входни събития."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:107
+#: src/apprt/gtk/ui/1.0/surface.blp:102
 msgid "Read-only"
 msgstr "Само за четене"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:311 src/apprt/gtk/ui/1.4/window.blp:206
+#: src/apprt/gtk/ui/1.0/surface.blp:335 src/apprt/gtk/ui/1.4/window.blp:206
 msgid "Copy"
 msgstr "Копирай"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:316 src/apprt/gtk/ui/1.4/window.blp:211
+#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:211
 msgid "Paste"
 msgstr "Постави"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:321
+#: src/apprt/gtk/ui/1.0/surface.blp:345
 msgid "Notify on Next Command Finish"
 msgstr "Уведомяване при завършване на следващата команда"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:328 src/apprt/gtk/ui/1.4/window.blp:289
+#: src/apprt/gtk/ui/1.0/surface.blp:352 src/apprt/gtk/ui/1.4/window.blp:289
 msgid "Clear"
 msgstr "Изчисти"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:333 src/apprt/gtk/ui/1.4/window.blp:294
+#: src/apprt/gtk/ui/1.0/surface.blp:357 src/apprt/gtk/ui/1.4/window.blp:294
 msgid "Reset"
 msgstr "Нулирай"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:258
+#: src/apprt/gtk/ui/1.0/surface.blp:364 src/apprt/gtk/ui/1.4/window.blp:258
 msgid "Split"
 msgstr "Раздели"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:261
+#: src/apprt/gtk/ui/1.0/surface.blp:367 src/apprt/gtk/ui/1.4/window.blp:261
 msgid "Change Title…"
 msgstr "Промени заглавие…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:348 src/apprt/gtk/ui/1.4/window.blp:183
+#: src/apprt/gtk/ui/1.0/surface.blp:372 src/apprt/gtk/ui/1.4/window.blp:183
 #: src/apprt/gtk/ui/1.4/window.blp:266 src/input/command.zig:487
 msgid "Split Up"
 msgstr "Раздели нагоре"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:354 src/apprt/gtk/ui/1.4/window.blp:188
+#: src/apprt/gtk/ui/1.0/surface.blp:378 src/apprt/gtk/ui/1.4/window.blp:188
 #: src/apprt/gtk/ui/1.4/window.blp:271 src/input/command.zig:492
 msgid "Split Down"
 msgstr "Раздели надолу"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:360 src/apprt/gtk/ui/1.4/window.blp:193
+#: src/apprt/gtk/ui/1.0/surface.blp:384 src/apprt/gtk/ui/1.4/window.blp:193
 #: src/apprt/gtk/ui/1.4/window.blp:276 src/input/command.zig:477
 msgid "Split Left"
 msgstr "Раздели наляво"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:366 src/apprt/gtk/ui/1.4/window.blp:198
+#: src/apprt/gtk/ui/1.0/surface.blp:390 src/apprt/gtk/ui/1.4/window.blp:198
 #: src/apprt/gtk/ui/1.4/window.blp:281 src/input/command.zig:482
 msgid "Split Right"
 msgstr "Раздели надясно"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:372
+#: src/apprt/gtk/ui/1.0/surface.blp:396
 msgid "Close Split"
 msgstr "Затвори разделянето"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:378
+#: src/apprt/gtk/ui/1.0/surface.blp:402
 msgid "Tab"
 msgstr "Раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:381 src/apprt/gtk/ui/1.4/window.blp:235
+#: src/apprt/gtk/ui/1.0/surface.blp:405 src/apprt/gtk/ui/1.4/window.blp:235
 #: src/apprt/gtk/ui/1.4/window.blp:354 src/input/command.zig:464
 msgid "Change Tab Title…"
 msgstr "Промени заглавието на раздела…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:386 src/apprt/gtk/ui/1.4/window.blp:62
+#: src/apprt/gtk/ui/1.0/surface.blp:410 src/apprt/gtk/ui/1.4/window.blp:62
 #: src/apprt/gtk/ui/1.4/window.blp:113 src/apprt/gtk/ui/1.4/window.blp:240
 #: src/input/command.zig:427
 msgid "New Tab"
 msgstr "Нов раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:391 src/apprt/gtk/ui/1.4/window.blp:245
-#: src/input/command.zig:636
+#: src/apprt/gtk/ui/1.0/surface.blp:415 src/apprt/gtk/ui/1.4/window.blp:245
+#: src/input/command.zig:669
 msgid "Close Tab"
 msgstr "Затвори раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:398
+#: src/apprt/gtk/ui/1.0/surface.blp:422
 msgid "Window"
 msgstr "Прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:401 src/apprt/gtk/ui/1.4/window.blp:218
+#: src/apprt/gtk/ui/1.0/surface.blp:425 src/apprt/gtk/ui/1.4/window.blp:218
 msgid "Change Window Title…"
 msgstr "Промени заглавието на прозореца…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:406 src/apprt/gtk/ui/1.4/window.blp:223
+#: src/apprt/gtk/ui/1.0/surface.blp:430 src/apprt/gtk/ui/1.4/window.blp:223
 #: src/input/command.zig:421
 msgid "New Window"
 msgstr "Нов прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:411 src/apprt/gtk/ui/1.4/window.blp:228
-#: src/input/command.zig:653
+#: src/apprt/gtk/ui/1.0/surface.blp:435 src/apprt/gtk/ui/1.4/window.blp:228
+#: src/input/command.zig:686
 msgid "Close Window"
 msgstr "Затвори прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:419 src/apprt/gtk/ui/1.4/window.blp:311
+#: src/apprt/gtk/ui/1.0/surface.blp:443 src/apprt/gtk/ui/1.4/window.blp:311
 msgid "Config"
 msgstr "Конфигурация"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:422 src/apprt/gtk/ui/1.4/window.blp:314
+#: src/apprt/gtk/ui/1.0/surface.blp:446 src/apprt/gtk/ui/1.4/window.blp:314
 msgid "Open Configuration in OS Editor"
 msgstr "Отвори конфигурацията в редактора на операционната система"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:428 src/apprt/gtk/ui/1.4/window.blp:320
+#: src/apprt/gtk/ui/1.0/surface.blp:452 src/apprt/gtk/ui/1.4/window.blp:320
 msgid "Open Configuration in New Window"
 msgstr "Отвори конфигурацията в нов прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:434 src/apprt/gtk/ui/1.4/window.blp:326
+#: src/apprt/gtk/ui/1.0/surface.blp:458 src/apprt/gtk/ui/1.4/window.blp:326
 #: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:12
 msgid "Reload Configuration"
 msgstr "Презареди конфигурацията"
@@ -208,7 +208,7 @@ msgstr "Инспектор на терминала"
 msgid "About Ghostty"
 msgstr "За Ghostty"
 
-#: src/apprt/gtk/ui/1.4/window.blp:339 src/input/command.zig:731
+#: src/apprt/gtk/ui/1.4/window.blp:339 src/input/command.zig:764
 msgid "Quit"
 msgstr "Изход"
 
@@ -242,11 +242,11 @@ msgstr "За да покажеш това съобщение отново, пр�
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:8
 #: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:9
 #: src/apprt/gtk/ui/1.5/merge-tabs-dialog.blp:11
-#: src/apprt/gtk/class/application.zig:2182
+#: src/apprt/gtk/class/application.zig:2184
 msgid "Cancel"
 msgstr "Отказ"
 
-#: src/apprt/gtk/ui/1.5/command-palette.blp:17
+#: src/apprt/gtk/ui/1.5/command-palette.blp:18
 msgid "Execute a command…"
 msgstr "Изпълни команда…"
 
@@ -296,27 +296,27 @@ msgstr ""
 msgid "Side by Side"
 msgstr ""
 
-#: src/apprt/gtk/class/application.zig:1766
+#: src/apprt/gtk/class/application.zig:1775
 msgid "The keybind was revoked by the system."
 msgstr "Клавишната комбинация е отменена от системата."
 
-#: src/apprt/gtk/class/application.zig:1768
+#: src/apprt/gtk/class/application.zig:1777
 msgid "The keybind was denied by the system."
 msgstr "Клавишната комбинация е отказана от системата."
 
-#: src/apprt/gtk/class/application.zig:1780
+#: src/apprt/gtk/class/application.zig:1789
 msgid "Global keybind unavailable"
 msgstr "Глобалната клавишна комбинация не е достъпна"
 
-#: src/apprt/gtk/class/application.zig:2178
+#: src/apprt/gtk/class/application.zig:2180
 msgid "Export Terminal IO Events"
 msgstr "Експортиране на входно-изходните събития на терминала"
 
-#: src/apprt/gtk/class/application.zig:2181
+#: src/apprt/gtk/class/application.zig:2183
 msgid "Export"
 msgstr "Експортирай"
 
-#: src/apprt/gtk/class/application.zig:2682
+#: src/apprt/gtk/class/application.zig:2713
 msgid "Editing configuration file"
 msgstr "Редактиране на конфигурационния файл"
 
@@ -380,66 +380,66 @@ msgstr "Всички терминални сесии в този прозоре�
 msgid "The currently running process in this split will be terminated."
 msgstr "Текущият процес в това разделяне ще бъде прекратен."
 
-#: src/apprt/gtk/class/command_palette.zig:693
+#: src/apprt/gtk/class/command_palette.zig:689
 msgid "Untitled"
 msgstr ""
 
-#: src/apprt/gtk/class/command_palette.zig:697
+#: src/apprt/gtk/class/command_palette.zig:693
 msgid "Focus"
 msgstr ""
 
-#: src/apprt/gtk/class/surface.zig:1213
+#: src/apprt/gtk/class/surface.zig:1235
 msgid "Command Finished"
 msgstr "Командата завърши"
 
-#: src/apprt/gtk/class/surface.zig:1214
+#: src/apprt/gtk/class/surface.zig:1236
 #: src/apprt/gtk/class/surface_child_exited.zig:102
 msgid "Command Succeeded"
 msgstr "Командата завърши успешно"
 
-#: src/apprt/gtk/class/surface.zig:1215
+#: src/apprt/gtk/class/surface.zig:1237
 #: src/apprt/gtk/class/surface_child_exited.zig:106
 msgid "Command Failed"
 msgstr "Командата завърши неуспешно"
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:54
-msgid "None"
-msgstr ""
-
-#: src/apprt/gtk/class/tab_color_dialog.zig:55
+#: src/apprt/gtk/class/tab_color_dialog.zig:64
 msgid "Blue"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:56
+#: src/apprt/gtk/class/tab_color_dialog.zig:65
 msgid "Teal"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:57
+#: src/apprt/gtk/class/tab_color_dialog.zig:66
 msgid "Green"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:58
+#: src/apprt/gtk/class/tab_color_dialog.zig:67
 msgid "Yellow"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:59
+#: src/apprt/gtk/class/tab_color_dialog.zig:68
 msgid "Orange"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:60
+#: src/apprt/gtk/class/tab_color_dialog.zig:69
 msgid "Red"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:61
+#: src/apprt/gtk/class/tab_color_dialog.zig:70
 msgid "Pink"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:62
+#: src/apprt/gtk/class/tab_color_dialog.zig:71
 msgid "Purple"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:63
+#: src/apprt/gtk/class/tab_color_dialog.zig:72
 msgid "Slate"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:75
+msgid "None"
 msgstr ""
 
 #: src/apprt/gtk/class/title_dialog.zig:226
@@ -454,19 +454,19 @@ msgstr "Промяна на заглавието на раздела"
 msgid "Change Window Title"
 msgstr "Промяна на заглавието на прозореца"
 
-#: src/apprt/gtk/class/window.zig:1284
+#: src/apprt/gtk/class/window.zig:1301
 msgid "Reloaded the configuration"
 msgstr "Конфигурацията е презаредена"
 
-#: src/apprt/gtk/class/window.zig:1990
+#: src/apprt/gtk/class/window.zig:2037
 msgid "Copied to clipboard"
 msgstr "Копирано в клипборда"
 
-#: src/apprt/gtk/class/window.zig:1992
+#: src/apprt/gtk/class/window.zig:2039
 msgid "Cleared clipboard"
 msgstr "Клипбордът е изчистен"
 
-#: src/apprt/gtk/class/window.zig:2131
+#: src/apprt/gtk/class/window.zig:2178
 msgid "Ghostty Developers"
 msgstr "Разработчици на Ghostty"
 
@@ -1003,275 +1003,323 @@ msgid "Focus the split below, if it exists."
 msgstr "Фокусиране на разделянето отдолу, ако съществува."
 
 #: src/input/command.zig:533
+msgid "Swap Split: Previous"
+msgstr ""
+
+#: src/input/command.zig:534
+msgid "Swap places with the previous split, if any."
+msgstr ""
+
+#: src/input/command.zig:538
+msgid "Swap Split: Next"
+msgstr ""
+
+#: src/input/command.zig:539
+msgid "Swap places with the next split, if any."
+msgstr ""
+
+#: src/input/command.zig:543
+msgid "Swap Split: Left"
+msgstr ""
+
+#: src/input/command.zig:544
+msgid "Swap places with the split to the left, if it exists."
+msgstr ""
+
+#: src/input/command.zig:548
+msgid "Swap Split: Right"
+msgstr ""
+
+#: src/input/command.zig:549
+msgid "Swap places with the split to the right, if it exists."
+msgstr ""
+
+#: src/input/command.zig:553
+msgid "Swap Split: Up"
+msgstr ""
+
+#: src/input/command.zig:554
+msgid "Swap places with the split above, if it exists."
+msgstr ""
+
+#: src/input/command.zig:558
+msgid "Swap Split: Down"
+msgstr ""
+
+#: src/input/command.zig:559
+msgid "Swap places with the split below, if it exists."
+msgstr ""
+
+#: src/input/command.zig:566
 msgid "Focus Window: Previous"
 msgstr "Фокусиране на предишния прозорец"
 
-#: src/input/command.zig:534
+#: src/input/command.zig:567
 msgid "Focus the previous window, if any."
 msgstr "Фокусиране на предишния прозорец, ако има такъв."
 
-#: src/input/command.zig:538
+#: src/input/command.zig:571
 msgid "Focus Window: Next"
 msgstr "Фокусиране на следващия прозорец"
 
-#: src/input/command.zig:539
+#: src/input/command.zig:572
 msgid "Focus the next window, if any."
 msgstr "Фокусиране на следващия прозорец, ако има такъв."
 
-#: src/input/command.zig:545
+#: src/input/command.zig:578
 msgid "Toggle Split Zoom"
 msgstr "Превключване на увеличението на разделянето"
 
-#: src/input/command.zig:546
+#: src/input/command.zig:579
 msgid "Toggle the zoom state of the current split."
 msgstr "Превключване на увеличението на текущото разделяне."
 
-#: src/input/command.zig:551
+#: src/input/command.zig:584
 msgid "Toggle Read-Only Mode"
 msgstr "Превключване на режима само за четене"
 
-#: src/input/command.zig:552
+#: src/input/command.zig:585
 msgid "Toggle read-only mode for the current surface."
 msgstr "Превключване на режима само за четене за текущия терминал."
 
-#: src/input/command.zig:557
+#: src/input/command.zig:590
 msgid "Equalize Splits"
 msgstr "Изравняване на разделянията"
 
-#: src/input/command.zig:558
+#: src/input/command.zig:591
 msgid "Equalize the size of all splits."
 msgstr "Изравняване на размера на всички разделяния."
 
-#: src/input/command.zig:563
+#: src/input/command.zig:596
 msgid "Reset Window Size"
 msgstr "Възстановяване на размера на прозореца"
 
-#: src/input/command.zig:564
+#: src/input/command.zig:597
 msgid "Reset the window size to the default."
 msgstr "Възстановяване на размера на прозореца до стойността по подразбиране."
 
-#: src/input/command.zig:569
+#: src/input/command.zig:602
 msgid "Toggle Inspector"
 msgstr "Превключване на инспектора"
 
-#: src/input/command.zig:570
+#: src/input/command.zig:603
 msgid "Toggle the inspector."
 msgstr "Превключване на инспектора."
 
-#: src/input/command.zig:575
+#: src/input/command.zig:608
 msgid "Show the GTK Inspector"
 msgstr "Показване на GTK инспектора"
 
-#: src/input/command.zig:576
+#: src/input/command.zig:609
 msgid "Show the GTK inspector."
 msgstr "Показване на GTK инспектора."
 
-#: src/input/command.zig:581
+#: src/input/command.zig:614
 msgid "Show On-Screen Keyboard"
 msgstr "Показване на екранната клавиатура"
 
-#: src/input/command.zig:582
+#: src/input/command.zig:615
 msgid "Show the on-screen keyboard if present."
 msgstr "Показване на екранната клавиатура, ако е налична."
 
-#: src/input/command.zig:588
+#: src/input/command.zig:621
 msgid "Open Config Using OS editor"
 msgstr "Отваряне на конфигурацията с редактора на операционната система"
 
-#: src/input/command.zig:589
+#: src/input/command.zig:622
 msgid "Open the config file with the OS's default editor."
 msgstr ""
 "Отваряне на конфигурационния файл с редактора по подразбиране на "
 "операционната система."
 
-#: src/input/command.zig:593
+#: src/input/command.zig:626
 msgid "Open Config in New Terminal Window"
 msgstr "Отваряне на конфигурацията в нов терминален прозорец"
 
-#: src/input/command.zig:594
+#: src/input/command.zig:627
 msgid "Open the config file in a new window using $EDITOR or $VISUAL."
 msgstr ""
 "Отваряне на конфигурационния файл в нов прозорец чрез $EDITOR или $VISUAL."
 
-#: src/input/command.zig:600
+#: src/input/command.zig:633
 msgid "Reload Config"
 msgstr "Презареждане на конфигурацията"
 
-#: src/input/command.zig:601
+#: src/input/command.zig:634
 msgid "Reload the config file."
 msgstr "Презареждане на конфигурационния файл."
 
-#: src/input/command.zig:607
+#: src/input/command.zig:640
 msgid "Switch to Configured Appearance"
 msgstr ""
 
-#: src/input/command.zig:608
+#: src/input/command.zig:641
 msgid "Use the application appearance from the configuration."
 msgstr ""
 
-#: src/input/command.zig:612
+#: src/input/command.zig:645
 msgid "Switch to System Appearance"
 msgstr ""
 
-#: src/input/command.zig:613
+#: src/input/command.zig:646
 msgid "Use the system application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:617
+#: src/input/command.zig:650
 msgid "Switch to Light Appearance"
 msgstr ""
 
-#: src/input/command.zig:618
+#: src/input/command.zig:651
 msgid "Use a light application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:622
+#: src/input/command.zig:655
 msgid "Switch to Dark Appearance"
 msgstr ""
 
-#: src/input/command.zig:623
+#: src/input/command.zig:656
 msgid "Use a dark application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:629
+#: src/input/command.zig:662
 msgid "Close Terminal"
 msgstr "Затваряне на терминала"
 
-#: src/input/command.zig:630
+#: src/input/command.zig:663
 msgid "Close the current terminal."
 msgstr "Затваряне на текущия терминал."
 
-#: src/input/command.zig:637
+#: src/input/command.zig:670
 msgid "Close the current tab."
 msgstr "Затваряне на текущия раздел."
 
-#: src/input/command.zig:641
+#: src/input/command.zig:674
 msgid "Close Other Tabs"
 msgstr "Затваряне на другите раздели"
 
-#: src/input/command.zig:642
+#: src/input/command.zig:675
 msgid "Close all tabs in this window except the current one."
 msgstr "Затваряне на всички раздели в този прозорец освен текущия."
 
-#: src/input/command.zig:646
+#: src/input/command.zig:679
 msgid "Close Tabs to the Right"
 msgstr "Затваряне на разделите отдясно"
 
-#: src/input/command.zig:647
+#: src/input/command.zig:680
 msgid "Close all tabs to the right of the current one."
 msgstr "Затваряне на всички раздели вдясно от текущия."
 
-#: src/input/command.zig:654
+#: src/input/command.zig:687
 msgid "Close the current window."
 msgstr "Затваряне на текущия прозорец."
 
-#: src/input/command.zig:659
+#: src/input/command.zig:692
 msgid "Close All Windows"
 msgstr "Затваряне на всички прозорци"
 
-#: src/input/command.zig:660
+#: src/input/command.zig:693
 msgid "Close all windows."
 msgstr "Затваряне на всички прозорци."
 
-#: src/input/command.zig:665
+#: src/input/command.zig:698
 msgid "Toggle Maximize"
 msgstr "Превключване на максимизирането"
 
-#: src/input/command.zig:666
+#: src/input/command.zig:699
 msgid "Toggle the maximized state of the current window."
 msgstr "Превключване на максимизираното състояние на текущия прозорец."
 
-#: src/input/command.zig:671
+#: src/input/command.zig:704
 msgid "Toggle Fullscreen"
 msgstr "Превключване на цял екран"
 
-#: src/input/command.zig:672
+#: src/input/command.zig:705
 msgid "Toggle the fullscreen state of the current window."
 msgstr "Превключване на състоянието на цял екран на текущия прозорец."
 
-#: src/input/command.zig:677
+#: src/input/command.zig:710
 msgid "Toggle Window Decorations"
 msgstr "Превключване на декорациите на прозореца"
 
-#: src/input/command.zig:678
+#: src/input/command.zig:711
 msgid "Toggle the window decorations."
 msgstr "Показване или скриване на декорациите на прозореца."
 
-#: src/input/command.zig:683
+#: src/input/command.zig:716
 msgid "Toggle Float on Top"
 msgstr "Превключване на задържането на прозореца най-отгоре"
 
-#: src/input/command.zig:684
+#: src/input/command.zig:717
 msgid "Toggle the float on top state of the current window."
 msgstr ""
 "Превключване дали текущият прозорец да остава над всички останали прозорци."
 
-#: src/input/command.zig:689
+#: src/input/command.zig:722
 msgid "Toggle Secure Input"
 msgstr "Превключване на защитеното въвеждане"
 
-#: src/input/command.zig:690
+#: src/input/command.zig:723
 msgid "Toggle secure input mode."
 msgstr "Превключване на режима за защитено въвеждане."
 
-#: src/input/command.zig:695
+#: src/input/command.zig:728
 msgid "Toggle Mouse Reporting"
 msgstr "Превключване на предаването на събития от мишката"
 
-#: src/input/command.zig:696
+#: src/input/command.zig:729
 msgid "Toggle whether mouse events are reported to terminal applications."
 msgstr ""
 "Превключване дали събитията от мишката да се предават на приложенията в "
 "терминала."
 
-#: src/input/command.zig:701
+#: src/input/command.zig:734
 msgid "Reset Mouse Reporting"
 msgstr ""
 
-#: src/input/command.zig:702
+#: src/input/command.zig:735
 msgid ""
 "Stop mouse reports left behind by an application, preserving the terminal "
 "contents."
 msgstr ""
 
-#: src/input/command.zig:707
+#: src/input/command.zig:740
 msgid "Toggle Background Opacity"
 msgstr "Превключване на прозрачността на фона"
 
-#: src/input/command.zig:708
+#: src/input/command.zig:741
 msgid "Toggle the background opacity of a window that started transparent."
 msgstr ""
 "Превключване между прозрачен и непрозрачен фон за прозорец, стартиран с "
 "прозрачен фон."
 
-#: src/input/command.zig:713
+#: src/input/command.zig:746
 msgid "Check for Updates"
 msgstr "Проверка за обновления"
 
-#: src/input/command.zig:714
+#: src/input/command.zig:747
 msgid "Check for updates to the application."
 msgstr "Проверка за обновления на приложението."
 
-#: src/input/command.zig:719
+#: src/input/command.zig:752
 msgid "Undo"
 msgstr "Отмяна"
 
-#: src/input/command.zig:720
+#: src/input/command.zig:753
 msgid "Undo the last action."
 msgstr "Отмяна на последното действие."
 
-#: src/input/command.zig:725
+#: src/input/command.zig:758
 msgid "Redo"
 msgstr "Повтаряне"
 
-#: src/input/command.zig:726
+#: src/input/command.zig:759
 msgid "Redo the last undone action."
 msgstr "Повтаряне на последното отменено действие."
 
-#: src/input/command.zig:732
+#: src/input/command.zig:765
 msgid "Quit the application."
 msgstr "Излизане от приложението."
 
-#: src/input/command.zig:738
+#: src/input/command.zig:771
 msgid "Put a little Ghostty in your terminal."
 msgstr "Добавете малко Ghostty в терминала си."

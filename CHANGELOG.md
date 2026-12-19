@@ -1,7 +1,276 @@
 # Changelog
 
-All notable changes to the Ghostty Windows fork. Each release line includes
-the underlying upstream commit when known.
+All notable changes to GhostWin, the unofficial Windows port of Ghostty that
+was called Ghostty for Windows up to version 1.4.0. Each release line
+includes the underlying upstream commit when known.
+
+## Unreleased
+
+- Swap a pane with its neighbor from the keyboard. Bind `swap_split` with
+  `left`, `right`, `up`, `down`, `previous` or `next`, or use the command
+  palette. The layout, the pane sizes and the focus stay, and undo swaps the
+  panes back.
+
+## win-v1.4.2 — 2026-12-18
+
+### Updates
+
+- `auto-update = download` now installs updates without asking. This value
+  only notified before, so check your config if you already use it.
+- Click the update notification to download and install the new version. Open
+  sessions keep running, and the new version is used the next time GhostWin
+  starts. This needs a copy that came from the installer; a portable copy opens
+  the download page as before.
+- Follow tip builds or stable releases with `auto-update-channel`. Tip builds now
+  update to newer tip builds.
+- Check once a day while GhostWin runs, not only when it starts.
+- Tell you the result when you check for updates yourself.
+- Keep an icon in the notification area while an update is available, so that
+  you can still click it after the notification is gone.
+- The update check no longer sends cookies that Windows had stored for GitHub.
+
+### Undo and redo
+
+- Restore a closed tab, split or window with Ctrl+Shift+Z, and close it again
+  with Ctrl+Shift+Y. The session comes back as it was, with its running
+  program. This works for 5 seconds after the close; `undo-timeout` changes
+  that, and 0 turns it off.
+- Undo also reverses a new tab, split or window and a pane that was dragged
+  to another place.
+- The keys reach the terminal program when there is nothing to undo or redo.
+- A window that was the last one is not kept, because GhostWin quits. Set
+  `quit-after-last-window-closed = false` to keep it.
+- Undo and Redo are in the command palette.
+
+### Screen readers
+
+- Let screen readers read the terminal. Each pane gives its visible text, caret
+  and selection through UI Automation, the interface that Narrator and NVDA use,
+  by character, word and line.
+- New output in the focused pane is announced. Text that you type is not
+  announced a second time when the program echoes it.
+- Moving the focus between panes, tabs and windows is announced.
+- The scrollback is readable when you scroll to it. Colors and other text
+  styles are not reported, and a screen reader cannot change the selection.
+
+### Responsiveness
+
+- Keep the window responsive while a program changes the title, the folder, the
+  progress or the mouse shape without a pause. A loop typed at a `cmd` prompt
+  froze the window until it ended, because `cmd` sets a title for each command.
+- Run such programs faster. Quick title changes are collected for 75 ms, as in
+  the macOS app.
+- Close a pane without a delay of two seconds while such a program runs in it.
+
+### Installer
+
+- Install GhostWin with `ghostwin-x64-<version>-setup.exe`. It installs for
+  the current user without administrator rights, and adds a Start menu entry,
+  a `PATH` entry and "Open GhostWin here" in the folder menu of File Explorer.
+  The portable ZIP stays available.
+- Update by running a newer installer. Open sessions keep running on the old
+  version until you close them.
+
+### PowerShell
+
+- Run the script or command of a PowerShell command line such as
+  `ghostwin -e powershell.exe -File script.ps1`. Shell integration put its own
+  command first, so a prompt opened instead.
+- Switches such as `-NoLogo` and `-NoProfile` in `command` now take effect
+  together with shell integration.
+- Load shell integration in Windows PowerShell 5.1 under its default execution
+  policy, which runs no script files, and in PowerShell 7 when the files are
+  marked as downloaded. GhostWin does not change the policy of your session.
+- Load shell integration when the path to GhostWin contains an apostrophe, as
+  in a user folder named `O'Brien`.
+
+### Upstream
+
+- Merge 17 commits from upstream `main` through `18a63623e` (2026-12-18).
+- Report an invalid value for a renamed setting such as `scrollback-limit` as
+  an invalid value, not as an unknown setting.
+- Do not pass an `OSC7577_TOKEN` that GhostWin inherited from the terminal
+  that started it to the programs it runs. Programs take this variable to mean
+  that the terminal can resume them, which GhostWin cannot.
+
+## win-v1.4.1 — 2026-12-15
+
+### Renamed to GhostWin
+
+- The project is now called GhostWin. The Ghostty name and icon belong to
+  the Ghostty project, which this fork is not part of.
+- The executable is `ghostwin.exe`, and the portable package is
+  `ghostwin-x64-<version>.zip` with a top-level `ghostwin` folder. Update
+  shortcuts, scripts and `PATH` entries that name `ghostty.exe`.
+- Window, dialog, notification and tray titles say GhostWin, and
+  `ghostwin --version` reports that name.
+- Nothing about the terminal changed. The configuration stays at
+  `%LOCALAPPDATA%\ghostty\config.ghostty`, programs still see
+  `TERM=xterm-ghostty` and `TERM_PROGRAM=ghostty`, and the window class
+  names that automation tools match (`GhosttyWindow` and the others) are
+  the same.
+- Shells now receive `GHOSTTY_BIN_NAME`, the executable's name without an
+  extension, so the bundled `ssh` wrappers of every shell find the
+  executable.
+- GhostWin has its own icon: a pale blue ghost inside a blue window. It
+  replaces Ghostty's icon on the executable, the taskbar, the notification
+  area and notifications, and adds 20, 40 and 64 pixel sizes so the icon
+  stays sharp at 125%, 150% and 250% display scaling.
+
+### Upstream
+
+- Merge 254 commits from upstream `main` through `c390e717d` (2026-12-14).
+- Draw a typed character sooner. A key press no longer draws a frame before
+  the program has answered, in Win32 Input Mode either.
+- Blend color emoji correctly at their edges, and show an emoji with a skin
+  tone modifier as an emoji of the right width.
+- Fix crashes when a window is resized while its scrollback holds rows with
+  many combined characters, and an out-of-bounds read of long ones.
+- Clear the screen with `clear` or `clear_screen` without leaving a copy of
+  it in the scrollback.
+- Select the whole line with a triple-click, including its leading and
+  trailing whitespace, and move the cursor to the right place when a click
+  at a prompt crosses wide characters.
+- Skip the `ghostwin +ssh` terminfo install when ssh opens no remote
+  terminal, as with `ssh host command` or `ssh -N`, and keep port forwards
+  and a configured `RemoteCommand` out of the install connection.
+- Answer more status queries from programs: `modifyOtherKeys` state and the
+  DEC printer, keyboard, locator, macro and session reports.
+- Link only `http`, `https`, `mailto` and `file` addresses in HTML output.
+- Reset the pointer shape when a modifier key was released outside the
+  window.
+- Refresh the bundled color themes.
+
+### Windows Features
+
+- Choose the tab that is selected after the current one closes with
+  `window-close-tab-focus`: `right` (the default) or `left`.
+- Merge tabs from the tab overview. Select two or more tabs with Ctrl+click
+  or Shift+click, then choose **Merge side by side** or **Merge stacked** to
+  combine them into one tab with splits. The sessions keep running, and the
+  splits inside each tab keep their sizes. (#53)
+
+### Windows Fixes
+
+- Paste dropped files as a paste instead of typing them, so their paths
+  reach ConPTY sessions, use bracketed paste when the program asked for it
+  and go through paste protection.
+- Release every file drop handle, including drops that arrive before a pane
+  is ready, drops queued for a closing pane and drops still queued when the
+  last window closes. A pending quit is kept.
+- Paste Unicode clipboard text whose allocation ends in a stray byte.
+- In ConPTY sessions, which use Win32 Input Mode:
+  - Send an abandoned key-sequence leader ahead of the key that ended the
+    sequence.
+  - Deliver text injected by the emoji panel, voice typing, on-screen and
+    touch keyboards and automation tools.
+  - Keep keys bound to `ignore` out of the program.
+  - Clear the selection when typing, and close a pane whose program has
+    exited on the next key. Caps Lock, Num Lock and Scroll Lock do neither.
+    (#26)
+  - Keep key-ups, text and dead keys in step with key sequences.
+  - Honor `mouse-hide-while-typing`.
+  - Keep Win32 Input Mode and focus reporting after Reset Terminal. (#43)
+  - Report Right Shift as the right Shift key, and type Unicode text that is
+    injected while Alt is held.
+  - Perform bindings on modifier keys, such as `shift+left_shift`. A
+    `catch_all` binding now matches modifier presses too, as on other
+    platforms. (#44)
+  - Send key-ups for the keys still held when a pane loses focus. (#44)
+  - Encode a key once when the program turns Win32 Input Mode on or off while
+    the key is handled. (#44)
+  - Hold key and text messages that a binding's dialog dispatches until the
+    binding has finished. (#44)
+- Count `goto_tab:N` from 1, so Alt+1 selects the first tab, and select the
+  last tab for a number past it. (#49)
+- Settle key sequences outside Win32 Input Mode too. A dead key used as a
+  sequence leader is released when a binding discards the sequence, and
+  still applies to the next key when the sequence is written out, including
+  by `end_key_sequence`. (#44, #56)
+- Copy text to the Windows clipboard with CRLF line endings, so classic edit
+  controls and CRLF-splitting tools keep its line breaks. Kitty clipboard reads
+  still return the text with LF. (#41)
+- Resolve clicks, selections and scrolling at the position of their mouse
+  message, not where the pointer is when Ghostty handles them. (#28)
+- Report the back and forward side buttons of a mouse as those buttons, not as
+  wheel steps, so programs that read the mouse no longer scroll. (#59)
+- Keep the pointer hidden while typing when Windows sends a mouse move without
+  movement, for example when a window appears or resizes under it. (#40)
+- Release a mouse button whose button-up a paste confirmation took, so the
+  selection and drag reports stop following the pointer. (#39)
+- Keep clicks on the search bar outside its text box, and right, middle and
+  side-button clicks on the command palette, out of the terminal. They no
+  longer start a selection or send a mouse report near the top-left cell,
+  and a click on the search bar's padding or match count keeps the search
+  open. (#50)
+- Destroy the window of a closed split or tab once its renderer has stopped,
+  instead of keeping it hidden until the whole window closes. A window kept
+  open for days no longer accumulates hidden pane windows against the
+  per-process window and GDI handle limits. (#51)
+- Report a key release under the kitty keyboard protocol only when the
+  program received the key's press, including the keys of a key sequence and
+  keys that an `ignore` binding drops. (#42)
+- Keep a pane, tab or window open until the key, click or IME commit
+  delivered to it has been handled. A close requested by a binding, or by a
+  program that exits while a dialog such as the unsafe-paste confirmation is
+  open, no longer uses freed panes. (#22, #24, #25, #27, #37, #38)
+
+### Testing and Development
+
+- Build and publish releases in CI. Every change on `main` that passes
+  Windows CI is published as the rolling `tip` pre-release. The Windows
+  Promote workflow turns the newest `main` into a stable release in one
+  step, and a `win-vX.Y.Z` tag pushed by hand still creates a draft for a
+  maintainer to publish. Each release carries `SHA256SUMS.txt` and an
+  `update.json` manifest, and its files have a build provenance attestation
+  that `gh attestation verify` checks.
+- Write ZIP entry names with forward slashes on every packaging host.
+- Keep LF line endings in the shell integration scripts of packages built in
+  CI. The first tip builds had CRLF, which bash and zsh in WSL cannot read.
+- Fix builds that failed with `PathAlreadyExists` in the theme and ConPTY
+  download steps after the Zig cache had been restored from an archive, as
+  CI does. This had failed the release build on `main` twice.
+- Stop the cache guard from failing with `InvalidProcessAncestry` when
+  Windows has given the process ID of an exited parent to a later process.
+  The guard's own test failed this way on a hosted runner, and a build in
+  such a shell skipped cache pruning.
+- Print the upstream Ghostty version a build is based on in `ghostwin +version`.
+- Keep pruned Zig cache entries within 6 GiB (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`).
+  `install-dev.ps1` keeps the three most recent builds, and
+  `test/win32/run_unit_tests.ps1` stages unit-test runs in `%TEMP%` and
+  removes them afterwards.
+- Skip the inspector test without OpenGL 3 and the bell test without an audio
+  device, so Windows CI passes on hosted runners again.
+- Retake composition captures when the foreground changes, read scrollback
+  exports only after Ghostty closes them, publish visibility-test requests
+  with an atomic rename, and bypass the execution policy for the opacity
+  test script.
+- Test ordinary clipboard pastes, including producers that offer only
+  `CF_TEXT`.
+- Download the pinned ConPTY package through an `http://` proxy, which always
+  failed with HTTP 400, or take a local copy named by `GHOSTTY_CONPTY_NUPKG`.
+  Both are checked against the pinned SHA-256. (#29)
+- Run the private-station clipboard tests in Windows CI, and test pasting
+  copied files and releasing queued drops while a quit is pending. (#33)
+- Remove the `%TEMP%` directories of passing app tests; a failing test keeps
+  its directory and prints its path. (#30)
+- Bound unit-test runs with `run_unit_tests.ps1 -TimeoutSeconds`, end a test
+  that is still running when the script stops, and remove stages older than a
+  day. (#32)
+- Skip the focus and clipboard tests at the lock screen, check for held
+  modifiers before the tab-overview test posts its keys, and remove
+  `test_ime.ps1`, which could not reach the terminal. (#45)
+- Load `test/win32/owned_windows.ps1`, which the window lifecycle and
+  scrollback compression tests share, under PowerShell 7 as well as Windows
+  PowerShell 5.1. A `-Dtest-filter` for a test in `Clipboard.zig`,
+  `ClipboardMime.zig` or `UntrustedUrl.zig` now builds that test instead of
+  an executable without it. (#52)
+- Test the core key handling without a window: bindings, key sequences,
+  kitty key release reports and the key that closes an exited pane. The
+  tests run in the Windows unit suite and, with the stub runtime of
+  `-Dapp-runtime=none`, natively on Linux. (#33)
+- Format with `zig fmt --exclude zig-pkg`, so fetched package sources stay
+  untouched, and list the harness cases without a build. (#35)
 
 ## win-v1.4.0 — 2026-11-24
 

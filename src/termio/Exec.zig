@@ -811,6 +811,11 @@ const Subprocess = struct {
             // running in Ghostty.
             try env.put("GHOSTTY_BIN_DIR", exe_dir);
 
+            // The executable is not named "ghostty" in every build (the
+            // Windows application is ghostwin.exe), so shell integration
+            // reads the name from here instead of assuming it.
+            try env.put("GHOSTTY_BIN_NAME", std.fs.path.stem(exe_bin_path));
+
             // Append if we have a path. We want to append so that ghostty is
             // the last priority in the path. If we don't have a path set
             // then we just set it to the directory of the binary.
@@ -878,6 +883,14 @@ const Subprocess = struct {
         // We don't want our child processes to think we're running under VTE.
         // This is not apprt-specific, so we do it here.
         _ = env.orderedRemove("VTE_VERSION");
+
+        // OSC7577_TOKEN is a secret that terminals supporting OSC 7577
+        // (Program Resume) give to each program they start. Programs take
+        // its presence to mean the protocol is supported. Ghostty doesn't
+        // support it, so we drop any token inherited from the terminal that
+        // launched us. A token set with the `env` config is added later in
+        // this function and still reaches the program.
+        _ = env.orderedRemove("OSC7577_TOKEN");
 
         // Setup our shell integration, if we can.
         const shell_command: configpkg.Command = shell: {
@@ -2497,6 +2510,36 @@ test "Windows read thread quit pipe uses native handles" {
     try testing.expect(windows.exp.kernel32.ReadFile(pipe[0], &byte, byte.len, &read, null) != windows.FALSE);
     try testing.expectEqual(@as(windows.DWORD, 1), read);
     try testing.expectEqual(@as(u8, 'x'), byte[0]);
+}
+
+// Variables that another terminal set for its own programs must not reach
+// the programs Ghostty starts.
+test "init removes inherited terminal variables" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var config = try configpkg.Config.default(alloc);
+    defer config.deinit();
+
+    var env: EnvMap = .init(alloc);
+    {
+        errdefer env.deinit();
+        try env.put("VTE_VERSION", "7600");
+        try env.put("OSC7577_TOKEN", "secret");
+    }
+
+    var exec = try init(alloc, .{
+        .env = env,
+        .resources_dir = null,
+        .term = "xterm-ghostty",
+        .rt_pre_exec_info = .init(&config),
+        .rt_post_fork_info = .init(&config),
+    });
+    defer exec.deinit();
+
+    const result = exec.subprocess.env.?;
+    try testing.expect(result.get("VTE_VERSION") == null);
+    try testing.expect(result.get("OSC7577_TOKEN") == null);
 }
 
 test "init frees the env when it fails" {

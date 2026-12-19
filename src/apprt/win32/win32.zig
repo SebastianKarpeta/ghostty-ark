@@ -143,9 +143,21 @@ pub const WM_GETOBJECT: u32 = 0x003D;
 /// main one — returning 0 (not -4 as some docs suggest) before reaching
 /// DefWindowProc skips the oleacc default proxy that otherwise causes
 /// re-entrant focus / IME deadlocks under our multi-HWND split layout.
-/// Typed as isize so it compares cleanly with the LPARAM the WindowProc
-/// receives.
-pub const OBJID_CLIENT: isize = -4;
+pub const OBJID_CLIENT: i32 = -4;
+/// The object ID with which UI Automation asks for a provider.
+pub const UiaRootObjectId: i32 = -25;
+
+/// The object ID in the LPARAM of a WM_GETOBJECT. Only its low 32 bits
+/// count: the sender may not have extended the sign.
+pub fn objectId(lparam: isize) i32 {
+    return @truncate(lparam);
+}
+
+test "the object ID of WM_GETOBJECT ignores the upper half of the LPARAM" {
+    try std.testing.expectEqual(OBJID_CLIENT, objectId(-4));
+    try std.testing.expectEqual(OBJID_CLIENT, objectId(0xFFFFFFFC));
+    try std.testing.expectEqual(UiaRootObjectId, objectId(0xFFFFFFE7));
+}
 pub const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_PAINT: u32 = 0x000F;
@@ -716,6 +728,18 @@ pub extern "user32" fn KillTimer(
     hWnd: ?HWND,
     uIDEvent: usize,
 ) callconv(.winapi) i32;
+
+/// The shortest interval of SetTimer.
+pub const USER_TIMER_MINIMUM: u32 = 10;
+
+pub const QS_TIMER: u32 = 0x0010;
+pub const QS_PAINT: u32 = 0x0020;
+pub const QS_HOTKEY: u32 = 0x0080;
+/// Keyboard, mouse, raw input, touch and pointer messages.
+pub const QS_INPUT: u32 = 0x1C07;
+
+/// The high word of the result has the kinds of messages in the queue.
+pub extern "user32" fn GetQueueStatus(flags: u32) callconv(.winapi) u32;
 
 // -----------------------------------------------------------------------
 // Synchronization API
@@ -1449,15 +1473,17 @@ pub const WS_EX_TOPMOST: u32 = 0x00000008;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
 
 // -----------------------------------------------------------------------
-// WinINet — HTTP client for update checks
+// WinINet — HTTP client for updates
 // -----------------------------------------------------------------------
 
 pub const HINTERNET = *opaque {};
 
 pub const INTERNET_OPEN_TYPE_PRECONFIG: u32 = 0;
+pub const INTERNET_OPEN_TYPE_DIRECT: u32 = 1;
 pub const INTERNET_FLAG_SECURE: u32 = 0x00800000;
 pub const INTERNET_FLAG_NO_CACHE_WRITE: u32 = 0x04000000;
 pub const INTERNET_FLAG_RELOAD: u32 = 0x80000000;
+pub const INTERNET_FLAG_NO_COOKIES: u32 = 0x00080000;
 
 pub extern "wininet" fn InternetOpenW(
     lpszAgent: [*:0]const u16,
@@ -1475,6 +1501,17 @@ pub extern "wininet" fn InternetOpenUrlW(
     dwFlags: u32,
     dwContext: usize,
 ) callconv(.winapi) ?HINTERNET;
+
+pub const HTTP_QUERY_STATUS_CODE: u32 = 19;
+pub const HTTP_QUERY_FLAG_NUMBER: u32 = 0x20000000;
+
+pub extern "wininet" fn HttpQueryInfoW(
+    hRequest: HINTERNET,
+    dwInfoLevel: u32,
+    lpBuffer: ?*anyopaque,
+    lpdwBufferLength: *u32,
+    lpdwIndex: ?*u32,
+) callconv(.winapi) i32;
 
 pub extern "wininet" fn InternetReadFile(
     hFile: HINTERNET,

@@ -650,6 +650,16 @@ pub const Action = union(enum) {
     /// (`previous` and `next`).
     goto_split: SplitFocusDirection,
 
+    /// Swap the current split with the one in the specified direction
+    /// (`right`, `down`, `left` and `up`), or with the adjacent split in
+    /// the order of creation (`previous` and `next`). The layout and the
+    /// split sizes stay the same, and the moved split keeps the focus.
+    ///
+    /// This does nothing if there is no split in that direction.
+    ///
+    /// Not implemented on macOS.
+    swap_split: SplitFocusDirection,
+
     /// Focus on either the previous window or the next one ('previous', 'next')
     goto_window: GotoWindow,
 
@@ -902,8 +912,6 @@ pub const Action = union(enum) {
     ///
     /// When `background-opacity` is less than 1, this action will either make
     /// the window transparent or not depending on its current transparency state.
-    ///
-    /// Only implemented on macOS.
     toggle_background_opacity,
 
     /// Check for updates.
@@ -932,7 +940,7 @@ pub const Action = union(enum) {
     /// in the background indefinitely, and the keybinds become available
     /// for terminal applications to use.
     ///
-    /// Only implemented on macOS.
+    /// Only implemented on macOS and Windows.
     undo,
 
     /// Redo the last undoable action for the focused surface or terminal,
@@ -1485,6 +1493,7 @@ pub const Action = union(enum) {
             .toggle_tab_overview,
             .new_split,
             .goto_split,
+            .swap_split,
             .goto_window,
             .toggle_split_zoom,
             .toggle_readonly,

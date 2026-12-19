@@ -5,58 +5,429 @@
 # uses free GitHub-hosted runners (standard runners are free with
 # unlimited minutes on public repositories) to give every push and pull
 # request a real Windows build + test and a format check.
+#
+# The jobs run at the same time, except that `test` waits for `build` and
+# `publish-tip` waits for all of them:
+#
+#   build        Linux    cross-compiles the unit tests and the Debug app
+#   core-tests   Linux    tests the shared key handling without an app runtime
+#   test         Windows  runs the unit tests that `build` uploaded
+#   release      Windows  builds the stripped release natively, checks it
+#                         and packages it
+#   scripts      Windows  tests the PowerShell and cache maintenance scripts
+#   fmt          Linux    zig fmt and the platform-independent script tests
+#   publish-tip  Linux    on main, publishes the package as the `tip` release
+#
+# The release build compiles on Windows, which keeps dist/windows/build.ps1
+# and a Windows-hosted build covered. windows-release.yml runs the same jobs
+# on a release tag.
 name: Windows CI
 
 on:
   # Run after merges land on main...
   push:
     branches: [main]
+    # The project site has its own workflow, site.yml. A change that touches
+    # nothing else builds no Windows binary and publishes no tip build.
+    paths-ignore:
+      - "site/**"
+      - ".github/workflows/site.yml"
   # ...and on every pull request targeting the repo.
-  pull_request: {}
-  # Allow manual runs from the Actions tab (once this file is on main).
+  pull_request:
+    paths-ignore:
+      - "site/**"
+      - ".github/workflows/site.yml"
+  # Allow manual runs from the Actions tab. On main, a manual run publishes
+  # the tip build even if only documentation changed.
   workflow_dispatch: {}
+  # windows-release.yml runs these jobs on a release tag.
+  workflow_call: {}
 
-# Only keep the latest run per ref; cancel superseded in-progress runs.
+# Jobs only read the repository, except publish-tip.
+permissions:
+  contents: read
+
+# Only keep the latest run per ref. A superseded run is cancelled, except on
+# main: that run publishes the tip build, so it finishes and the newest
+# waiting run starts after it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # dist/windows/build.sh and build.ps1 prune .zig-cache to this size before
+  # each build, dropping superseded variants such as the previous run's test
+  # binary. It must stay below the cache-size-limit of the setup-zig steps
+  # that set one by more than one build's output, or the restored cache
+  # keeps growing until setup-zig clears it.
+  GHOSTTY_ZIG_CACHE_LIMIT_MIB: 3072
 
 jobs:
-  windows:
-    name: Build & Test (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 60
+  build:
+    name: Cross-compile tests and Debug app (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      # setup-zig caches the global Zig cache (compiler + fetched deps)
-      # keyed on build.zig.zon, so repeat runs skip re-downloading deps.
+      # setup-zig points both Zig caches at .zig-cache and saves it with the
+      # actions cache, restoring the newest entry for this job, OS and Zig
+      # version at the start of the next run. If the directory is over
+      # cache-size-limit when the job ends, it saves an empty cache and the
+      # next run fetches and rebuilds every dependency. A cold Windows build
+      # of the tests and both apps left about 2.4 GB, so the 2 GiB default
+      # emptied the cache after every run. This limit leaves room above the
+      # pruning limit for the last build's output, the fetched packages and
+      # Zig's own IR cache.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+          cache-size-limit: 6144
+
+      # app-runtime=win32 is this project's native Windows application
+      # runtime. We target the GNU ABI because the MSVC ABI can't yet
+      # locate the MSVC libc/c++ headers under Zig. The builds run one
+      # after another, so only one large LLVM compile runs at a time.
+      - name: Build unit tests
+        run: bash dist/windows/build.sh test-build -Demit-test-exe=true -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+
+      # The app build installs conpty.dll and OpenConsole.exe, which the
+      # unit tests need beside their executable, and compiles
+      # dist/windows/ghostty.rc. The Windows package has no generated docs,
+      # so they are not built even if this image has pandoc.
+      - name: Build Debug app
+        run: bash dist/windows/build.sh -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Demit-docs=false
+
+      # The clipboard tests that use a real clipboard need their own binary;
+      # see the clipboard step of the test job. It is installed under its
+      # own prefix, outside the zig-out payload.
+      - name: Build clipboard tests
+        run: bash dist/windows/build.sh test-build -Demit-test-exe=true "-Dtest-filter=Windows clipboard" --prefix zig-out-clipboard -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
+
+      # One artifact per bin directory. An artifact stores its files'
+      # paths from their nearest common directory, so with one directory
+      # per artifact the download step names where the files go.
+      - name: Upload unit tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unit-tests
+          path: |
+            zig-out/bin/ghostty-test.exe
+            zig-out/bin/ghostty-test.pdb
+            zig-out/bin/conpty.dll
+            zig-out/bin/OpenConsole.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload clipboard tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-clipboard-tests
+          path: |
+            zig-out-clipboard/bin/ghostty-test.exe
+            zig-out-clipboard/bin/ghostty-test.pdb
+          if-no-files-found: error
+          retention-days: 1
+
+  # Every runtime shares the key handling in src/Surface.zig. These tests
+  # build it with the stub runtime of src/apprt/none.zig and run on this
+  # runner, so the shared code is also compiled and tested without the Win32
+  # runtime. The job has its own Zig cache: a cold build left about 1 GiB,
+  # within setup-zig's default limit.
+  core-tests:
+    name: Core key tests without an app runtime (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
       - name: Setup Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           # Pinned to build.zig.zon's minimum_zig_version.
           version: 0.17.1
 
+      - name: Test core key handling
+        run: bash dist/windows/build.sh test -Dapp-runtime=none -Dtest-filter=keyCallback
+
+  test:
+    name: Unit tests (Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
       # GitHub-hosted windows-latest runs Windows Defender, whose real-time
       # scanning transiently locks freshly-created files. That makes
       # std.fs.AtomicFile's write->rename fail with AccessDenied (e.g. the
-      # ssh-cache DiskCache tests). Exclude the workspace from scanning so the
-      # atomic renames succeed.
-      - name: Exclude workspace from Defender
+      # ssh-cache DiskCache tests). Exclude the workspace and the temporary
+      # directory, where run_unit_tests.ps1 stages the tests, so the atomic
+      # renames succeed. This runs first so that the checkout and a restored
+      # Zig cache are not scanned file by file either.
+      - name: Exclude workspace and temp from Defender
         shell: pwsh
         run: |
-          try {
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction Stop
-            Write-Host "Added Defender exclusion for ${{ github.workspace }}"
-          } catch {
-            Write-Host "Could not set Defender exclusion (continuing): $_"
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
           }
 
-      # app-runtime=win32 is this project's native Windows application
-      # runtime. We target the GNU ABI because the MSVC ABI can't yet
-      # locate the MSVC libc/c++ headers under Zig; this matches the
-      # invocation verified on the Windows command-quoting fix.
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # After the checkout, which would clean them away, and into the
+      # directories where the scripts look.
+      - name: Download unit tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unit-tests
+          path: zig-out/bin
+
+      - name: Download clipboard tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-clipboard-tests
+          path: zig-out-clipboard/bin
+
+      # Like `zig build test`, run one process per CPU, each with
+      # --shard=I/N. run_unit_tests.ps1 stages each one in its own %TEMP%
+      # directory with the ConPTY runtime and the test fixtures. A shard
+      # that hangs is stopped with exit status 124, and the end of its log
+      # names the test that was running.
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          $shards = [Environment]::ProcessorCount
+          $script = Join-Path $env:GITHUB_WORKSPACE 'test\win32\run_unit_tests.ps1'
+          $logs = Join-Path $env:RUNNER_TEMP 'unit-tests'
+          New-Item -ItemType Directory -Force -Path $logs | Out-Null
+          $results = 0..($shards - 1) | ForEach-Object -ThrottleLimit $shards -Parallel {
+            $shard = $_
+            $count = $using:shards
+            $log = Join-Path $using:logs "shard-$shard.log"
+            & pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $using:script -TimeoutSeconds 1200 "--shard=$shard/$count" *> $log
+            [pscustomobject]@{ Shard = $shard; ExitCode = $LASTEXITCODE; Log = $log }
+          }
+          $failed = 0
+          foreach ($result in $results | Sort-Object Shard) {
+            Write-Host "::group::Shard $($result.Shard) of $shards (exit code $($result.ExitCode))"
+            Get-Content -LiteralPath $result.Log
+            Write-Host '::endgroup::'
+            if ($result.ExitCode -ne 0) {
+              $failed++
+              Write-Host "::error::Unit test shard $($result.Shard) of $shards exited with code $($result.ExitCode)"
+              Select-String -LiteralPath $result.Log -Pattern '\.\.\.FAIL|passed; \d+ skipped|errors were logged|leaked memory|did not finish|panic' |
+                ForEach-Object { $_.Line }
+              Write-Host "Last lines of shard $($result.Shard):"
+              Get-Content -LiteralPath $result.Log -Tail 5
+            }
+          }
+          if ($failed -ne 0) { exit 1 }
+
+      # The clipboard tests that use a real clipboard skip in the unit tests.
+      # They run only in the private window station and desktop that
+      # test/win32/test_clipboard.ps1 creates; that station has a clipboard
+      # of its own. Running it on hosted runners is unverified. The harness
+      # fails rather than skips: it throws when it cannot create the station
+      # or desktop, when the tests fail, and when they skip, because then the
+      # three permission dialogs it answers never open. A failure at the
+      # first clipboard call means Windows refused the clipboard in that
+      # station, as it does while the workstation is at the lock screen.
+      # !cancelled() runs this step even after an earlier step fails, so one
+      # failure cannot hide the other.
+      - name: Test clipboard in a private window station
+        if: ${{ !cancelled() }}
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_clipboard.ps1 -TestExe zig-out-clipboard\bin\ghostty-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Private-station clipboard tests failed' }
+
+  release:
+    name: Release build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # See the test job.
+      - name: Exclude workspace and temp from Defender
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
+          }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The tip version counts the commits since the last win-v tag. A
+          # pull request build needs no history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+
+      # See the build job for the cache size limit.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+          cache-size-limit: 6144
+
+      # A release tag gives the build its version, as it does locally. A
+      # build of main is a tip build: X.Y.(Z+1)-tip.N+commit, from the last
+      # win-v tag and the commits since. Anything else keeps its development
+      # version and is packaged as `dev`.
+      - name: Choose version
+        id: version
+        shell: pwsh
+        run: |
+          . .\dist\windows\release-lib.ps1
+          $versionString = ''
+          $asset = 'dev'
+          # The version the executable must report; empty for a development build.
+          $expected = ''
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') {
+            $expected = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+            $asset = $expected
+          } elseif ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $describe = git describe --tags --long --abbrev=9 --match 'win-v[0-9]*'
+            if ($LASTEXITCODE -ne 0) { throw 'git describe found no win-v tag.' }
+            $expected = Get-TipVersion $describe
+            $versionString = $expected
+            $asset = 'tip'
+          }
+          Write-Host "Version string: '$versionString'; asset version: $asset; expected version: '$expected'"
+          "version-string=$versionString" >> $env:GITHUB_OUTPUT
+          "asset=$asset" >> $env:GITHUB_OUTPUT
+          "expected=$expected" >> $env:GITHUB_OUTPUT
+
+      # The version goes in as one array element: on a bare command line
+      # PowerShell would split -Dversion-string=1.4.1-tip.2+abc at the first dot.
+      - name: Build stripped release
+        shell: pwsh
+        env:
+          VERSION_STRING: ${{ steps.version.outputs.version-string }}
+        run: |
+          $extra = @()
+          if ($env:VERSION_STRING) { $extra += "-Dversion-string=$($env:VERSION_STRING)" }
+          .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast @extra
+
+      - name: Verify portable payload and version resources (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1 -RequireInstaller
+            if ($LASTEXITCODE -ne 0) {
+              throw "Package validation failed under $engine"
+            }
+          }
+
+      # Compiles with the Inno Setup of the runner image.
+      - name: Test the installer (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_installer.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installer test failed under $engine"
+            }
+          }
+
+      - name: Package
+        shell: pwsh
+        env:
+          ASSET_VERSION: ${{ steps.version.outputs.asset }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.expected }}
+        run: |
+          .\dist\windows\package.ps1 -BuildDir zig-out -OutDir package `
+            -AssetVersion $env:ASSET_VERSION `
+            -ExpectedVersion $env:EXPECTED_VERSION -Commit $env:GITHUB_SHA `
+            -Repository $env:GITHUB_REPOSITORY -RequireInstaller
+          Get-Content package\update.json
+
+      # The published installer, with its real identity. Only safe on a
+      # disposable machine: it changes the user's PATH and folder menu.
+      - name: Install and remove the packaged installer
+        shell: pwsh
+        run: |
+          $setup = (Get-Item package\*-setup.exe).FullName
+          $app = "$env:LOCALAPPDATA\Programs\GhostWin"
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $install = Start-Process $setup -ArgumentList $silent -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup exited with $($install.ExitCode)" }
+          $expected = (Get-Content package\update.json -Raw | ConvertFrom-Json).version
+          $about = & "$app\ghostwin.exe" --version | Out-String
+          if (-not $about.StartsWith("GhostWin $expected")) { throw "Installed: $about" }
+          if (-not (Test-Path "$app\app-$expected\conpty.dll")) { throw 'No version directory.' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path -split ';' -notcontains $app) { throw 'Not on PATH.' }
+          if (-not (Test-Path 'HKCU:\Software\Classes\Directory\shell\GhostWin\command')) { throw 'No folder menu.' }
+          $remove = Start-Process "$app\unins000.exe" -ArgumentList $silent -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "The uninstaller exited with $($remove.ExitCode)" }
+          for ($i = 0; (Test-Path $app) -and $i -lt 50; $i++) { Start-Sleep -Milliseconds 200 }
+          if (Test-Path $app) { throw 'The uninstaller left files behind.' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ("$path" -split ';' -contains $app) { throw 'Still on PATH.' }
+
+      # Like the step above, with the manifests that build-manifests.ps1 writes.
+      - name: Install and remove the package through winget and Scoop (5.1 and 7)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_listings.ps1 -PackageDir package
+            if ($LASTEXITCODE -ne 0) {
+              throw "Listing tests failed under $engine"
+            }
+          }
+
+      # publish-tip and windows-release.yml publish these files. A pull
+      # request's package is kept a few days for anyone who wants to try it.
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package
+          path: package/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 5 || 30 }}
+
+  scripts:
+    name: Script tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      # See the test job.
+      - name: Exclude workspace and temp from Defender
+        shell: pwsh
+        run: |
+          foreach ($path in @($env:GITHUB_WORKSPACE, [System.IO.Path]::GetTempPath())) {
+            try {
+              Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+              Write-Host "Added Defender exclusion for $path"
+            } catch {
+              Write-Host "Could not set Defender exclusion for $path (continuing): $_"
+            }
+          }
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # Only the cache maintenance tests compile anything, and only small
+      # programs, so the default cache size limit is enough.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Pinned to build.zig.zon's minimum_zig_version.
+          version: 0.17.1
+
       - name: Verify shared-desktop input safety
         shell: pwsh
         run: |
@@ -101,23 +472,26 @@ jobs:
             }
           }
 
-      - name: Test
-        run: .\dist\windows\build.ps1 test -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-
-      # Full app build, which also compiles dist/windows/ghostty.rc.
-      - name: Build
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu
-
-      - name: Build stripped release
-        run: .\dist\windows\build.ps1 -Dapp-runtime=win32 -Dtarget=x86_64-windows-gnu -Doptimize=fast
-
-      - name: Verify portable payload and version resources (5.1 and 7)
+      # The helper that the window tests share has to compile under both
+      # engines. The test shows a system control off screen and reads its
+      # color back; that capture is unverified on hosted runners.
+      - name: Test window test helper (5.1 and 7)
         shell: pwsh
         run: |
           foreach ($engine in @("powershell.exe", "pwsh.exe")) {
-            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_package.ps1
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_owned_windows.ps1
             if ($LASTEXITCODE -ne 0) {
-              throw "Package validation failed under $engine"
+              throw "Window test helper failed under $engine"
+            }
+          }
+
+      - name: Test release scripts (5.1 and 7)
+        shell: pwsh
+        run: |
+          foreach ($engine in @("powershell.exe", "pwsh.exe")) {
+            & $engine -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_release_scripts.ps1
+            if ($LASTEXITCODE -ne 0) {
+              throw "Release script tests failed under $engine"
             }
           }
 
@@ -127,6 +501,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cache guard tests failed' }
           zig test src/build/cache_prune.zig -target x86_64-windows-gnu
           if ($LASTEXITCODE -ne 0) { throw 'Cache pruning tests failed' }
+          zig test src/build/windows_themes.zig -target x86_64-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw 'Theme helper tests failed' }
           python test/win32/test_cache_maintenance.py
           if ($LASTEXITCODE -ne 0) { throw 'Cache maintenance integration tests failed' }
 
@@ -149,8 +525,142 @@ jobs:
           zig test src/build/cache_prune.zig
           python3 test/win32/test_cache_maintenance.py
 
+      - name: Test ConPTY download helper
+        working-directory: pkg/conpty
+        run: zig build test
+
+      - name: Test theme helper
+        run: zig test src/build/windows_themes.zig
+
+      # Fetched package sources in zig-pkg/ are not ours to format.
       - name: zig fmt
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       - name: Test Windows packaging
         run: python3 test/win32/test_package.py
+
+      # Reads the sources only: a test filter must not be able to drop a
+      # Win32 runtime file's tests.
+      - name: Test Win32 test discovery
+        run: python3 test/win32/test_test_discovery.py
+
+      # Reads the committed icon files only; no renderer is needed.
+      - name: Test the application icon files
+        run: python3 test/win32/test_icon.py
+
+  publish-tip:
+    name: Publish tip
+    needs: [build, core-tests, test, release, scripts, fmt]
+    # Not on a release tag: there github.ref is the tag.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # One publish at a time, never interrupted halfway.
+    concurrency:
+      group: publish-tip
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # For the changed files and the last stable tag.
+          fetch-depth: 0
+
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-package
+          path: package
+
+      # Skip a build that is not newer than the published one, since runs can
+      # finish out of order, and a push that changed only documentation,
+      # tests, images or the project site, so tip users are not prompted for
+      # nothing. A missing or unreadable published manifest always publishes.
+      - name: Decide whether to publish
+        id: decide
+        shell: pwsh
+        run: |
+          . ./dist/windows/release-lib.ps1
+          $new = Get-Content package/update.json -Raw | ConvertFrom-Json
+          if ($new.channel -cne 'tip') { throw "Not a tip build: $($new.version)" }
+          $publish = $true
+          gh release download tip --pattern update.json --dir published 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $old = $null
+            try {
+              $old = Get-Content published/update.json -Raw | ConvertFrom-Json
+              $order = Compare-ReleaseVersion $new.version $old.version
+            } catch {
+              Write-Host "The published manifest is unreadable ($_); publishing."
+              $old = $null
+            }
+            if ($old -and $order -le 0) {
+              Write-Host "Published tip $($old.version) is not older than $($new.version)."
+              $publish = $false
+            } elseif ($old -and "$($old.commit)" -cmatch '^[0-9a-f]{40}$' -and $env:GITHUB_EVENT_NAME -eq 'push') {
+              $changed = git diff --name-only $old.commit $env:GITHUB_SHA
+              if ($LASTEXITCODE -eq 0 -and -not (Test-TipRelevantChange @($changed))) {
+                Write-Host "Only documentation, tests, images or the site changed since $($old.commit)."
+                $publish = $false
+              }
+            }
+          }
+          $global:LASTEXITCODE = 0
+          "publish=$("$publish".ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "version=$($new.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Attest
+        if: ${{ steps.decide.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: package/*
+          create-storage-record: false
+
+      # Clients read update.json. The tag moves first: if that fails, the
+      # published build is untouched. Then update.json is removed and
+      # uploaded last, so it never describes files that are not there;
+      # while it is missing, clients see no update.
+      - name: Publish
+        if: ${{ steps.decide.outputs.publish == 'true' }}
+        shell: pwsh
+        env:
+          TIP_VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          . ./dist/windows/release-lib.ps1
+          function Invoke-Gh {
+            gh @args
+            if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" }
+          }
+          $version = $env:TIP_VERSION
+          # Checked first, so that an incomplete package changes nothing.
+          $packages = @((Get-Item package/*.zip, package/*-setup.exe).FullName)
+          if ($packages.Count -ne 2) { throw "Expected a ZIP and an installer, found: $packages" }
+          $stable = git describe --tags --abbrev=0 --match 'win-v[0-9]*'
+          # The notes can do without the changelog text; a publish cannot wait for it.
+          try { $unreleased = Get-ChangelogSection -Path CHANGELOG.md -Heading Unreleased }
+          catch { Write-Host "::warning::$_"; $unreleased = '' }
+          New-TipReleaseNotes -Version $version -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY `
+            -StableTag $stable -Unreleased $unreleased | Set-Content notes.md
+
+          # The tag is in place before the release exists. The repository
+          # inherited a `tip` tag from upstream, and a release created while
+          # the tag is elsewhere would sit on that commit.
+          git tag --force tip $env:GITHUB_SHA
+          git push --force origin refs/tags/tip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not move the tip tag.' }
+          gh release view tip *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Invoke-Gh release create tip --prerelease --latest=false --verify-tag `
+              --title 'GhostWin tip' --notes 'Publishing.'
+          }
+          gh release delete-asset tip update.json --yes *> $null
+          Invoke-Gh release upload tip $packages[0] $packages[1] package/SHA256SUMS.txt --clobber
+          Invoke-Gh release edit tip --prerelease --latest=false --title "GhostWin tip ($version)" --notes-file notes.md
+          Invoke-Gh release upload tip package/update.json --clobber

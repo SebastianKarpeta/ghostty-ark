@@ -715,7 +715,7 @@ pub fn add(
                         .flags = &.{ "-fno-exceptions", "-fno-rtti" },
                     });
                     step.root_module.addCSourceFiles(.{
-                        .files = &.{ "src/apprt/win32/composition.c", "src/apprt/win32/clipboard.cpp", "src/apprt/win32/bell.cpp" },
+                        .files = &.{ "src/apprt/win32/composition.c", "src/apprt/win32/clipboard.cpp", "src/apprt/win32/bell.cpp", "src/apprt/win32/accessibility.cpp" },
                         .language = .cpp,
                         .flags = &.{ "-fno-exceptions", "-fno-rtti" },
                     });
@@ -734,6 +734,7 @@ pub fn add(
                     step.root_module.linkSystemLibrary("comdlg32", .{});
                     step.root_module.linkSystemLibrary("comctl32", .{});
                     step.root_module.linkSystemLibrary("ole32", .{});
+                    step.root_module.linkSystemLibrary("oleaut32", .{});
                     step.root_module.linkSystemLibrary("windowscodecs", .{});
                     step.root_module.linkSystemLibrary("winmm", .{});
                 }
@@ -1045,6 +1046,7 @@ pub fn addSimd(
                 "src/simd/base64.cpp",
                 "src/simd/codepoint_width.cpp",
                 "src/simd/index_of.cpp",
+                "src/simd/utf8_count.cpp",
                 "src/simd/vt.cpp",
             },
             .flags = flags.items,

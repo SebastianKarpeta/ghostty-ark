@@ -3,6 +3,7 @@
 const App = @This();
 
 const std = @import("std");
+const product = @import("product.zig");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
 const configpkg = @import("../../config.zig");
@@ -15,13 +16,16 @@ const global = @import("../../global.zig");
 const QuickTerminal = @import("QuickTerminal.zig");
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
+const Accessibility = @import("Accessibility.zig");
 const TabOverview = @import("TabOverview.zig");
 const PaneDrag = @import("PaneDrag.zig");
 const Notifications = @import("Notifications.zig");
+const Updater = @import("Updater.zig");
 const Inspector = @import("Inspector.zig");
 const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree;
 const w32 = @import("win32.zig");
 const UntrustedUrl = @import("UntrustedUrl.zig");
+const Undo = @import("Undo.zig");
 
 const OpenUrlRequest = struct {
     kind: apprt.action.OpenUrl.Kind,
@@ -56,6 +60,11 @@ const WM_APP_REFRESH_PALETTE: u32 = w32.WM_APP + 21;
 
 /// Timer ID for the quit-after-last-window-closed delay.
 const QUIT_TIMER_ID: usize = 1;
+const TICK_TIMER_ID: usize = 2;
+/// Fires at the nearest deadline of an undo or redo step.
+const UNDO_TIMER_ID: usize = 6;
+/// Applies an undo (wparam 0) or redo (wparam 1) step from the message loop.
+const WM_APP_UNDO: u32 = w32.WM_APP + 24;
 
 /// Window class for the top-level container (GDI painting, no CS_OWNDC).
 pub const WINDOW_CLASS_NAME = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWindow");
@@ -83,6 +92,11 @@ color_scheme_sync_pending: bool = false,
 /// A message-only window used to receive WM_APP_WAKEUP.
 /// This is not a visible window; it just participates in the message loop.
 msg_hwnd: ?w32.HWND = null,
+/// A tick is posted or scheduled and has not started, so that it will see
+/// every message sent until then.
+wakeup_pending: std.atomic.Value(bool) = .init(false),
+/// When the last tick ended.
+last_tick: ?std.Io.Timestamp = null,
 
 /// The HINSTANCE for this module.
 hinstance: w32.HINSTANCE,
@@ -99,11 +113,18 @@ msg_class_atom: u16 = 0,
 
 /// List of active Window containers (tabbed windows).
 windows: std.ArrayList(*Window) = .empty,
+/// Windows that were closed and are hidden until their undo step expires.
+closed_windows: std.ArrayList(*Window) = .empty,
+/// Undo and redo steps for window, tab and split operations.
+undo: Undo.Stack(Window.UndoOp) = .{},
 
 /// The visible palette receives coalesced refreshes after surface and
 /// config changes, outside core callbacks and native window destruction.
 active_palette: ?w32.HWND = null,
 palette_refresh_pending: bool = false,
+
+/// What a click on the update balloon on screen does.
+update_click: UpdateClick = .nothing,
 
 /// Brush for opaque fallback surfaces.
 bg_brush: ?w32.HBRUSH = null,
@@ -143,6 +164,197 @@ pub fn findReadySurface(self: *App, id: u64) ?*Surface {
         if (surface.core_surface_ready and !surface.parent_window.closing and surface.core_surface.id == id) return surface;
     }
     return null;
+}
+
+/// Set the state that closing a pane, a tab or a window reads, for a test
+/// fixture that leaves the App undefined. Undo is off: a close releases its
+/// panes at once.
+pub fn initCloseStateForTest(self: *App) void {
+    self.undo = .{};
+    self.windows = .empty;
+    self.closed_windows = .empty;
+    self.msg_hwnd = null;
+    self.quick_terminal = null;
+    self.config.@"undo-timeout" = .{ .duration = 0 };
+}
+
+pub fn undoValid(self: *App, op: *const Window.UndoOp) bool {
+    return Window.validUndoOp(self, op);
+}
+
+pub fn undoApply(self: *App, op: Window.UndoOp) ?Window.UndoOp {
+    return Window.applyUndoOp(self, op);
+}
+
+pub fn undoDrop(self: *App, op: Window.UndoOp) void {
+    Window.dropUndoOp(self, op);
+}
+
+fn undoTimeoutMs(self: *const App) u64 {
+    return self.config.@"undo-timeout".asMilliseconds();
+}
+
+/// Record one operation as its own step, or as part of the open step.
+/// Takes ownership of `op`: with a zero `undo-timeout`, or when it cannot be
+/// stored, the operation is dropped, which ends the sessions it holds.
+pub fn recordUndo(self: *App, op: Window.UndoOp) void {
+    self.beginUndoStep();
+    self.undo.record(self.core_app.alloc, self, op);
+    self.endUndoStep();
+}
+
+/// Open a step that collects the operations recorded until endUndoStep.
+pub fn beginUndoStep(self: *App) void {
+    self.undo.begin();
+}
+
+pub fn endUndoStep(self: *App) void {
+    self.undo.commit(self.core_app.alloc, self, w32.GetTickCount64(), self.undoTimeoutMs());
+    if (self.undo.open_depth == 0) {
+        self.undoSweep();
+        self.armUndoTimer();
+    }
+}
+
+/// Handle the `undo` or `redo` action: report whether a step is waiting, and
+/// apply it from the message loop. A binding runs inside an input event of a
+/// pane that the step may close.
+pub fn requestUndo(self: *App, side: Undo.Side) bool {
+    const now = w32.GetTickCount64();
+    self.expireUndo(now);
+    if (!self.undo.has(side)) return false;
+    const hwnd = self.msg_hwnd orelse return self.applyUndo(side, now);
+    return w32.PostMessageW(hwnd, WM_APP_UNDO, @backingInt(side), 0) != 0;
+}
+
+/// Apply the newest step of `side` and return whether one was applied.
+pub fn applyUndo(self: *App, side: Undo.Side, now_ms: u64) bool {
+    const alloc = self.core_app.alloc;
+    self.undo.expire(alloc, self, now_ms);
+    // A step can take a pane out of its tab, and the pane then ends with the
+    // step. A pane that is delivering an input event must stay, as a close
+    // waits for the event (see Surface.deferClose). A prompt that such an
+    // event opened dispatches this request from its own message loop.
+    if (self.inputEventOpen()) return false;
+    const applied = self.undo.apply(alloc, self, side, now_ms, self.undoTimeoutMs());
+    self.undoSweep();
+    self.armUndoTimer();
+    return applied;
+}
+
+/// Whether a pane of any tab is delivering an input event.
+fn inputEventOpen(self: *const App) bool {
+    const open = struct {
+        fn in(window: *const Window) bool {
+            for (window.tab_trees[0..window.tab_count]) |*tree| {
+                var it = tree.iterator();
+                while (it.next()) |entry| {
+                    if (entry.view.input_event_depth > 0) return true;
+                }
+            }
+            return false;
+        }
+    };
+    for (self.windows.items) |window| if (open.in(window)) return true;
+    for (self.closed_windows.items) |window| if (open.in(window)) return true;
+    if (self.quick_terminal) |qt| return open.in(qt.window);
+    return false;
+}
+
+/// Drop the steps whose deadline has passed, which ends the sessions that
+/// only they hold.
+pub fn expireUndo(self: *App, now_ms: u64) void {
+    self.undo.expire(self.core_app.alloc, self, now_ms);
+    self.armUndoTimer();
+}
+
+fn armUndoTimer(self: *App) void {
+    const hwnd = self.msg_hwnd orelse return;
+    const deadline = self.undo.nextDeadline() orelse {
+        _ = w32.KillTimer(hwnd, UNDO_TIMER_ID);
+        return;
+    };
+    const wait = @min(@max(deadline -| w32.GetTickCount64(), w32.USER_TIMER_MINIMUM), std.math.maxInt(i32));
+    _ = w32.SetTimer(hwnd, UNDO_TIMER_ID, @intCast(wait), null);
+}
+
+/// Drop every step. Used before a change that moves panes between tabs
+/// without recording a step, which the steps could not be applied after.
+pub fn clearUndo(self: *App) void {
+    self.undo.clear(self.core_app.alloc, self);
+    self.armUndoTimer();
+}
+
+/// Whether GhostWin keeps running once `window` is closed, so that a window
+/// kept for undo can still be restored. The macOS app decides the same way:
+/// a window is restorable until the application quits.
+pub fn keepsRunningWithout(self: *const App, window: *const Window) bool {
+    for (self.windows.items) |other| {
+        if (other != window and !other.closing) return true;
+    }
+    if (self.quick_terminal != null) return true;
+    if (!self.config.@"quit-after-last-window-closed") return true;
+    return self.config.@"quit-after-last-window-closed-delay" != null;
+}
+
+/// Drop every step that names `window` or holds a pane that is its child.
+/// Pane windows are destroyed with their top-level window.
+pub fn dropUndoFor(self: *App, window: *Window) void {
+    const touches = struct {
+        fn tree(target: *Window, held: *const SplitTree(Surface)) bool {
+            var it = held.iterator();
+            while (it.next()) |entry| {
+                if (entry.view.parent_window == target) return true;
+            }
+            return false;
+        }
+        fn op(target: *Window, held: *const Window.UndoOp) bool {
+            return switch (held.*) {
+                .tree => |*t| tree(target, &t.tree),
+                .tab_insert => |*t| t.window == target or tree(target, &t.tree),
+                .tab_remove => false,
+                .window_hide => |w| w == target,
+                // A pane of a kept window can be shown in another window
+                // after a move (see Window.transferPane).
+                .window_show => |w| w == target or for (w.tab_trees[0..w.tab_count]) |*t| {
+                    if (tree(target, t)) break true;
+                } else false,
+            };
+        }
+    };
+    self.undo.dropIf(self.core_app.alloc, self, window, touches.op);
+}
+
+/// Hide every held pane that is in no visible tab, and lay out the windows.
+/// Recording and applying never hide a pane themselves: a pane can be in two
+/// trees until a step is complete.
+pub fn undoSweep(self: *App) void {
+    const hide = struct {
+        fn tree(held: *const SplitTree(Surface)) void {
+            var it = held.iterator();
+            while (it.next()) |entry| {
+                if (entry.view.isKept()) entry.view.hideKept();
+            }
+        }
+        fn op(_: *App, held: *const Window.UndoOp) void {
+            switch (held.*) {
+                .tree => |*t| tree(&t.tree),
+                .tab_insert => |*t| tree(&t.tree),
+                .tab_remove, .window_show, .window_hide => {},
+            }
+        }
+    };
+    self.undo.each(self, hide.op);
+    for (self.windows.items) |window| self.undoLayout(window);
+    if (self.quick_terminal) |qt| self.undoLayout(qt.window);
+}
+
+fn undoLayout(_: *App, window: *Window) void {
+    const hwnd = window.hwnd orelse return;
+    // A minimized window has no client area to lay out; its panes keep
+    // their sizes until it is restored (see the WM_SIZE handler).
+    if (window.closing or w32.IsIconic(hwnd) != 0) return;
+    window.layoutSplits();
 }
 
 pub fn requestPaletteRefresh(self: *App) void {
@@ -310,8 +522,9 @@ pub fn init(
     // Register global hotkey for quick terminal (if configured).
     self.registerGlobalHotkey();
 
-    // Check for updates in the background (non-blocking).
-    self.startUpdateCheck(false);
+    // Check for updates in the background now and once a day.
+    self.startUpdate(.automatic);
+    _ = w32.SetTimer(self.msg_hwnd.?, UPDATE_CHECK_TIMER_ID, Updater.timer_interval_ms, null);
 }
 
 pub const ChromeColors = struct {
@@ -618,8 +831,8 @@ fn dispatchMessage(self: *const App, msg: *const w32.MSG) void {
 /// Whether the message loop passes `msg` to TranslateMessage.
 ///
 /// Skip TranslateMessage for keyboard events on terminal surface
-/// windows: handleKeyEvent (and sendWin32InputEvent in Win32 input
-/// mode) calls ToUnicode directly, and TranslateMessage's internal
+/// windows: handleKeyEvent (and sendWin32InputEventWithNative in Win32
+/// input mode) calls ToUnicode directly, and TranslateMessage's internal
 /// ToUnicodeEx mutates the same per-queue dead-key state — racing
 /// it broke dead-key composition on ABNT2 (`~`+`a` → `~a`). Edit
 /// controls (search, palette, tab rename) still need it.
@@ -674,6 +887,7 @@ pub fn terminate(self: *App) void {
         self.quick_terminal = null;
     }
 
+    self.removeUpdateIcon();
     if (self.msg_hwnd) |hwnd| {
         // Clear GWLP_USERDATA before destroying so msgWndProc sees
         // userdata=0 and falls through to DefWindowProc for any
@@ -686,6 +900,10 @@ pub fn terminate(self: *App) void {
 
     // Deinit and free all Window containers.
     const alloc = self.core_app.alloc;
+    // The undo steps hold panes and hidden windows of their own.
+    self.undo.clear(alloc, self);
+    std.debug.assert(self.closed_windows.items.len == 0);
+    self.closed_windows.deinit(alloc);
     for (self.windows.items) |window| {
         window.deinit();
         alloc.destroy(window);
@@ -734,19 +952,22 @@ pub fn terminate(self: *App) void {
 /// Wake up the message loop from any thread by posting a message
 /// to the message-only window.
 pub fn wakeup(self: *App) void {
-    if (self.msg_hwnd) |hwnd| {
-        _ = w32.PostMessageW(hwnd, WM_APP_WAKEUP, 0, 0);
-    }
+    const hwnd = self.msg_hwnd orelse return;
+    if (self.wakeup_pending.swap(true, .seq_cst)) return;
+    if (w32.PostMessageW(hwnd, WM_APP_WAKEUP, 0, 0) == 0) self.wakeup_pending.store(false, .seq_cst);
 }
 
 fn confirmQuitIfNeeded(self: *App) bool {
     for (self.core_app.surfaces.items) |surface| {
         if (!surface.core_surface_ready or !surface.core_surface.needsConfirmQuit()) continue;
+        // A closed pane that waits for its undo step was confirmed when it
+        // closed.
+        if (surface.isKept()) continue;
         // A task-modal dialog with no owner disables all of our windows.
         return w32.MessageBoxW(
             null,
-            std.unicode.utf8ToUtf16LeStringLiteral("Quit Ghostty and close all terminal sessions?"),
-            std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+            std.unicode.utf8ToUtf16LeStringLiteral("Quit " ++ product.name ++ " and close all terminal sessions?"),
+            product.name_w,
             w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2 | w32.MB_TASKMODAL,
         ) == w32.IDOK;
     }
@@ -828,6 +1049,7 @@ pub fn performAction(
                 log.err("failed to add tab to new window err={}", .{err});
                 return true;
             };
+            self.recordUndo(.{ .window_hide = window });
             return true;
         },
 
@@ -859,6 +1081,7 @@ pub fn performAction(
         .set_window_theme => {
             self.window_theme_override = value;
             for (self.windows.items) |window| window.updateTheme();
+            for (self.closed_windows.items) |window| window.updateTheme();
             if (self.quick_terminal) |qt| qt.window.updateTheme();
             self.requestColorSchemeSync();
             return true;
@@ -895,6 +1118,7 @@ pub fn performAction(
                 // every live window so a config reload that changes
                 // the background color updates the title bar.
                 for (self.windows.items) |w| w.onConfigChange();
+                for (self.closed_windows.items) |w| w.onConfigChange();
 
                 // Re-register global hotkeys against the new keybinds.
                 for (self.global_hotkeys.items) |hk| _ = w32.UnregisterHotKey(null, hk.id);
@@ -1202,6 +1426,9 @@ pub fn performAction(
                 .surface => |core_surface| {
                     const exit_code = value.exit_code;
                     if (exit_code != 0) {
+                        // The program of a closed pane that waits for its
+                        // undo step ended: report nothing.
+                        if (core_surface.rt_surface.isKept()) return true;
                         // Show a message box including the actual exit code.
                         const hwnd_val = core_surface.rt_surface.parent_window.hwnd;
                         var utf8_buf: [128]u8 = undefined;
@@ -1216,7 +1443,7 @@ pub fn performAction(
                             _ = w32.MessageBoxW(
                                 hwnd_val,
                                 std.unicode.utf8ToUtf16LeStringLiteral("The shell process exited unexpectedly."),
-                                std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+                                product.name_w,
                                 w32.MB_ICONWARNING,
                             );
                             return true;
@@ -1225,7 +1452,7 @@ pub fn performAction(
                         _ = w32.MessageBoxW(
                             hwnd_val,
                             @ptrCast(&utf16_buf),
-                            std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+                            product.name_w,
                             w32.MB_ICONWARNING,
                         );
                     }
@@ -1360,11 +1587,12 @@ pub fn performAction(
         .cell_size,
         // Platform-specific actions that don't apply on Windows:
         .secure_input, // macOS EnableSecureEventInput
-        .undo, // macOS NSUndoManager
-        .redo, // macOS NSUndoManager
         .show_gtk_inspector, // GTK-only
         .show_on_screen_keyboard, // GTK/mobile
         => return true,
+
+        .undo => return self.requestUndo(.undo),
+        .redo => return self.requestUndo(.redo),
 
         .renderer_health => {
             // Surface a warning when the GPU renderer degrades so a frozen
@@ -1390,6 +1618,9 @@ pub fn performAction(
             switch (target) {
                 .app => {},
                 .surface => |core_surface| {
+                    // A closed pane that waits for its undo step reports
+                    // no progress.
+                    if (core_surface.rt_surface.isKept()) return true;
                     const hwnd = core_surface.rt_surface.parent_window.hwnd orelse
                         return true;
                     const tb = self.taskbarList() orelse return true;
@@ -1558,7 +1789,8 @@ pub fn performAction(
             if (target != .surface) return false;
             const surface = target.surface.rt_surface;
             const win = surface.parent_window;
-            if (!surface.core_surface_ready or win.closing) return false;
+            // A window that is kept for undo comes back by undo only.
+            if (!surface.core_surface_ready or win.closing or win.kept) return false;
             const idx = win.findTabIndex(surface) orelse return false;
             if (self.quick_terminal) |qt| {
                 if (qt.window == win and (if (qt.animating) qt.animation_direction == .out else !qt.visible)) qt.toggle();
@@ -1601,6 +1833,11 @@ pub fn performAction(
                 },
             }
             return true;
+        },
+
+        .swap_split => return switch (target) {
+            .app => false,
+            .surface => |core_surface| core_surface.rt_surface.parent_window.swapSplit(value),
         },
 
         .resize_split => {
@@ -1649,7 +1886,7 @@ pub fn performAction(
         },
 
         .check_for_updates => {
-            self.startUpdateCheck(true);
+            self.startUpdate(.manual);
             return true;
         },
 
@@ -1751,7 +1988,7 @@ fn openConfigInNewWindow(self: *App, path: [:0]const u8) !bool {
 /// before returning from the action callback.
 pub fn exportTerminalIo(self: *App, owner: ?w32.HWND, contents: []const u8) bool {
     var file_buf: [32768]u16 = std.mem.zeroes([32768]u16);
-    const default_name = std.unicode.utf8ToUtf16LeStringLiteral("ghostty-terminal-io.txt");
+    const default_name = std.unicode.utf8ToUtf16LeStringLiteral(product.exe_name ++ "-terminal-io.txt");
     @memcpy(file_buf[0..default_name.len], default_name);
 
     // The common-dialog filter is a sequence of NUL-terminated label/pattern
@@ -1986,234 +2223,180 @@ fn keyToVk(key: @import("../../input/key.zig").Key) ?u32 {
 }
 
 // -----------------------------------------------------------------------
-// Update Checker
+// Updates
 // -----------------------------------------------------------------------
 
-/// GitHub releases API URL for this fork.
-const UPDATE_URL = "https://api.github.com/repos/shiweis/ghostty-windows/releases/latest";
-
-/// Custom message posted from the update thread to the message loop.
-const WM_APP_UPDATE_AVAILABLE: u32 = w32.WM_APP + 2;
+/// Posted by the updater with a `*Updater.Event` in wparam.
+const WM_APP_UPDATE: u32 = w32.WM_APP + 2;
 
 /// Tray-icon notification callback (uCallbackMessage). The wparam is
 /// the tray icon's uID; lparam carries NIN_* events.
 const WM_APP_TRAY: u32 = Notifications.callback;
 
-/// User-facing GitHub releases page that the update balloon links to.
-const RELEASES_URL = "https://github.com/shiweis/ghostty-windows/releases/latest";
-
-/// The updater has its own tray ID and timer, separate from the quick
+/// The updater has its own tray ID and timers, separate from the quick
 /// terminal animation timer and the per-delivery desktop notification IDs.
 const NOTIF_UPDATE_UID: u32 = 2;
 const NOTIF_UPDATE_TIMER_ID: usize = 4;
+const UPDATE_CHECK_TIMER_ID: usize = 5;
 
-/// Minimum interval between update checks, in seconds. The check
-/// timestamp is persisted in %LOCALAPPDATA%/ghostty/update_check_at.
-const UPDATE_CHECK_INTERVAL_SECS: i64 = 60 * 60; // 1 hour
+const UpdateClick = union(enum) {
+    nothing,
+    install,
+    release_page: Updater.Channel,
+};
 
-/// Start a background thread to check for updates. Skips the actual
-/// fetch if we checked within the last UPDATE_CHECK_INTERVAL_SECS.
-/// Manual `.check_for_updates` actions force-refresh by setting
-/// `force=true`.
-fn startUpdateCheck(self: *App, force: bool) void {
-    if (!force) {
-        if (self.config.@"auto-update") |mode| {
-            if (mode == .off) {
-                log.debug("skipping update check (auto-update=off)", .{});
-                return;
-            }
-        }
-    }
-    if (!self.shouldRunUpdateCheck(force)) {
-        log.debug("skipping update check (last run within {d}s)", .{UPDATE_CHECK_INTERVAL_SECS});
+/// Look for an update, or install the one that the user clicked.
+fn startUpdate(self: *App, trigger: Updater.Trigger) void {
+    const mode = self.config.@"auto-update" orelse .check;
+    if (trigger == .automatic and mode == .off) {
+        log.debug("skipping update check (auto-update=off)", .{});
         return;
     }
-    const thread = std.Thread.spawn(.{}, updateCheckThread, .{self}) catch |err| {
-        log.warn("failed to start update check thread: {}", .{err});
-        return;
-    };
-    thread.detach();
-}
-
-/// Read the persisted "last checked at" timestamp; return true if
-/// it's missing/stale. Updates the file with the current timestamp on
-/// the way out so a successful return throttles the next call.
-fn shouldRunUpdateCheck(self: *App, force: bool) bool {
-    const alloc = self.core_app.alloc;
-    const io = global.io();
-    const dir = global.environ().getAlloc(alloc, "LOCALAPPDATA") catch return true;
-    defer alloc.free(dir);
-    const path = std.fs.path.join(alloc, &.{ dir, "ghostty", "update_check_at" }) catch return true;
-    defer alloc.free(path);
-
-    return shouldRunUpdateCheckAt(alloc, path, std.Io.Clock.now(.real, io).toSeconds(), force);
-}
-
-fn shouldRunUpdateCheckAt(alloc: Allocator, path: []const u8, now: i64, force: bool) bool {
-    const io = global.io();
-    if (std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(32))) |contents| {
-        defer alloc.free(contents);
-        const text = std.mem.trim(u8, contents, " \t\r\n");
-        if (std.fmt.parseInt(i64, text, 10)) |last| {
-            // A future timestamp (e.g. after a clock adjustment) must not
-            // suppress checks indefinitely. Saturation handles old or
-            // malformed extreme timestamps without overflowing in Debug.
-            if (!force and last <= now and now -| last < UPDATE_CHECK_INTERVAL_SECS) return false;
-        } else |_| {}
-    } else |_| {}
-
-    // Write (or create) the file with the current timestamp.
-    std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path) orelse return true) catch {};
-    var ts_buf: [32]u8 = undefined;
-    const s = std.mem.print(&ts_buf, "{d}", .{now}) catch return true;
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = s }) catch {};
-    return true;
-}
-
-/// Background thread: fetch latest release tag from GitHub, compare
-/// with current version, post a message if newer.
-fn updateCheckThread(app: *App) void {
-    const result = fetchLatestVersion() catch |err| {
-        log.debug("update check failed: {}", .{err});
-        return;
-    };
-
-    const latest = result.tag;
-    const latest_len = result.len;
-    if (latest_len == 0) return;
-
-    // Strip "win-v" or "v" prefix from tag
-    const latest_start: usize = if (std.mem.startsWith(u8, latest[0..latest_len], "win-v"))
-        5
-    else if (latest[0] == 'v')
-        1
-    else
-        0;
-    const latest_ver = latest[latest_start..latest_len];
-
-    // Compare against the binary's own version (set by build.zig from
-    // either build.zig.zon or the win-v git tag at build time).
-    const current_sv = build_config.version;
-    const latest_sv = std.SemanticVersion.parse(latest_ver) catch {
-        log.debug("failed to parse remote version: {s}", .{latest_ver});
-        return;
-    };
-
-    // Only notify if the remote version is strictly newer
-    if (latest_sv.order(current_sv) != .gt) {
-        log.debug("up to date: current={d}.{d}.{d} latest={s}", .{
-            current_sv.major, current_sv.minor, current_sv.patch, latest_ver,
-        });
-        return;
-    }
-    log.info("update available: current={d}.{d}.{d} latest={s}", .{
-        current_sv.major, current_sv.minor, current_sv.patch, latest_ver,
-    });
-
-    const hwnd = app.msg_hwnd orelse return;
-
-    // Allocate a heap copy and hand ownership to the message handler via
-    // wparam/lparam. This avoids a static-buffer race between this worker
-    // thread writing the version and the message thread reading it.
-    const alloc = app.core_app.alloc;
-    const owned = alloc.dupe(u8, latest_ver) catch {
-        log.warn("oom allocating update version", .{});
-        return;
-    };
-    const wparam: usize = @intFromPtr(owned.ptr);
-    const lparam: isize = @intCast(owned.len);
-    if (w32.PostMessageW(hwnd, WM_APP_UPDATE_AVAILABLE, wparam, lparam) == 0) {
-        // PostMessage failed (e.g., HWND already destroyed). Free the
-        // buffer here since the handler will never run.
-        alloc.free(owned);
-    }
-}
-
-/// Show a notification balloon that an update is available. The handler
-/// owns `ver` (heap-allocated by updateCheckThread) and is responsible
-/// for freeing it.
-fn showUpdateNotification(self: *App, ver: []const u8) void {
     const hwnd = self.msg_hwnd orelse return;
-    if (ver.len == 0) return;
-    const ver_len = ver.len;
+    if (!Updater.claimCheck(self.core_app.alloc, trigger != .automatic)) {
+        log.debug("skipping update check (checked recently)", .{});
+        return;
+    }
+    const answer = Updater.start(.{
+        .hwnd = hwnd,
+        .message = WM_APP_UPDATE,
+        .trigger = trigger,
+        .download = mode == .download,
+        .channel = self.config.@"auto-update-channel" orelse build_config.release_channel,
+    });
+    if (trigger == .automatic) return;
+    if (answer) |event| self.showUpdateEvent(&event);
+}
 
+/// Tell the user how a check or an installation ended.
+fn showUpdateEvent(self: *App, event: *const Updater.Event) void {
+    var buf: [256]u8 = undefined;
+    const message = UpdateMessage.init(&buf, event) catch return;
+    self.showUpdateBalloon(message);
+}
+
+/// Do what the notification offered. Its icon goes with it.
+fn clickUpdate(self: *App) void {
+    const click = self.update_click;
+    self.update_click = .nothing;
+    self.removeUpdateIcon();
+    switch (click) {
+        .nothing => {},
+        .install => self.startUpdate(.install),
+        .release_page => |channel| {
+            var buf: [256]u16 = undefined;
+            const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], Updater.releasePage(channel)) catch return;
+            buf[len] = 0;
+            _ = w32.ShellExecuteW(null, std.unicode.utf8ToUtf16LeStringLiteral("open"), @ptrCast(&buf), null, null, w32.SW_SHOW);
+        },
+    }
+}
+
+fn removeUpdateIcon(self: *App) void {
+    const hwnd = self.msg_hwnd orelse return;
+    _ = w32.KillTimer(hwnd, NOTIF_UPDATE_TIMER_ID);
+    var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
+    nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
+    nid.hWnd = hwnd;
+    nid.uID = NOTIF_UPDATE_UID;
+    _ = w32.Shell_NotifyIconW(w32.NIM_DELETE, &nid);
+}
+
+const UpdateMessage = struct {
+    title: []const u8,
+    body: []const u8,
+    click: UpdateClick,
+    /// Keep the icon in the notification area until it is clicked. Windows
+    /// drops a notification together with its icon, and nobody may be there
+    /// to see this one.
+    stays: bool = false,
+
+    fn init(buf: []u8, event: *const Updater.Event) std.fmt.BufPrintError!UpdateMessage {
+        // Build metadata tells a person nothing.
+        const full = event.version();
+        const version = full[0 .. std.mem.indexOfScalar(u8, full, '+') orelse full.len];
+        const page: UpdateClick = .{ .release_page = event.channel };
+        return switch (event.kind) {
+            .available => .{
+                .title = product.name ++ " Update Available",
+                .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nClick to open the download page.", .{version}),
+                .click = page,
+                .stays = true,
+            },
+            .installable => .{
+                .title = product.name ++ " Update Available",
+                .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nClick to install it. Open sessions keep running.", .{version}),
+                .click = .install,
+                .stays = true,
+            },
+            .managed => .{
+                .title = product.name ++ " Update Available",
+                .body = try std.fmt.bufPrint(buf, "Version {s} is available.\nUpdate it with {s}.", .{ version, event.manager() }),
+                .click = page,
+                .stays = true,
+            },
+            .installing => .{
+                .title = product.name ++ " Update",
+                .body = try std.fmt.bufPrint(buf, "Downloading and installing version {s}.", .{version}),
+                .click = .nothing,
+            },
+            .in_progress => .{
+                .title = product.name ++ " Update",
+                .body = product.name ++ " is already checking for an update or installing one.",
+                .click = .nothing,
+            },
+            .installed => .{
+                .title = product.name ++ " Updated",
+                .body = try std.fmt.bufPrint(buf, "Version {s} is installed. It is used the next time " ++ product.name ++ " starts.", .{version}),
+                .click = .nothing,
+            },
+            .up_to_date => .{
+                .title = product.name ++ " Update",
+                .body = "No newer version is available.",
+                .click = .nothing,
+            },
+            .failed => .{
+                .title = product.name ++ " Update Failed",
+                .body = if (version.len == 0)
+                    "The check for updates failed.\nClick to open the download page."
+                else
+                    try std.fmt.bufPrint(buf, "Version {s} could not be installed.\nClick to open the download page.", .{version}),
+                .click = page,
+            },
+        };
+    }
+};
+
+fn showUpdateBalloon(self: *App, message: UpdateMessage) void {
+    const title = message.title;
+    const body = message.body;
+    const hwnd = self.msg_hwnd orelse return;
     var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
     nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
     nid.hWnd = hwnd;
     nid.uID = NOTIF_UPDATE_UID;
     // NIF_MESSAGE registers our callback so a click on the balloon
-    // is delivered as WM_APP_TRAY → opens the GitHub releases page.
+    // is delivered as WM_APP_TRAY.
     nid.uFlags = w32.NIF_INFO | w32.NIF_ICON | w32.NIF_TIP | w32.NIF_MESSAGE;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = w32.LoadIconW(self.hinstance, w32.IDI_GHOSTTY) orelse w32.LoadIconW(null, w32.IDI_APPLICATION);
     nid.dwInfoFlags = w32.NIIF_INFO;
     nid.uVersion_or_uTimeout = 10000;
+    // The fields are zeroed, so anything shorter than them is terminated.
+    if (title.len >= nid.szInfoTitle.len or body.len >= nid.szInfo.len) return;
+    _ = std.unicode.utf8ToUtf16Le(&nid.szInfoTitle, title) catch return;
+    _ = std.unicode.utf8ToUtf16Le(&nid.szInfo, body) catch return;
+    _ = std.unicode.utf8ToUtf16Le(nid.szTip[0 .. nid.szTip.len - 1], title) catch return;
 
-    // Title
-    const title = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty Update Available");
-    @memcpy(nid.szInfoTitle[0..title.len], title);
-    nid.szInfoTitle[title.len] = 0;
-
-    // Body: "Version X.Y.Z is available. Visit GitHub to download."
-    var body_utf8: [256]u8 = undefined;
-    const body_len = std.mem.print(&body_utf8, "Version {s} is available.\nVisit GitHub releases to download.", .{ver[0..ver_len]}) catch return;
-    var body_utf16: [256]u16 = undefined;
-    const wlen = std.unicode.utf8ToUtf16Le(&body_utf16, body_len) catch 0;
-    @memcpy(nid.szInfo[0..wlen], body_utf16[0..wlen]);
-    nid.szInfo[wlen] = 0;
-
-    const tip = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty");
-    @memcpy(nid.szTip[0..tip.len], tip);
-    nid.szTip[tip.len] = 0;
-
+    self.update_click = message.click;
+    // Fails when the icon of an earlier balloon is still there, which
+    // NIM_MODIFY then updates.
     _ = w32.Shell_NotifyIconW(w32.NIM_ADD, &nid);
     _ = w32.Shell_NotifyIconW(w32.NIM_MODIFY, &nid);
-    _ = w32.SetTimer(hwnd, NOTIF_UPDATE_TIMER_ID, 10000, null);
-}
-
-const VersionResult = struct { tag: [128]u8, len: usize };
-
-/// Fetch the latest release tag from GitHub. Returns the tag string.
-fn fetchLatestVersion() !VersionResult {
-    const agent = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty-UpdateCheck/1.0");
-    const inet = w32.InternetOpenW(agent, w32.INTERNET_OPEN_TYPE_PRECONFIG, null, null, 0) orelse
-        return error.InternetOpenFailed;
-    defer _ = w32.InternetCloseHandle(inet);
-
-    // Convert URL to UTF-16
-    var url_buf: [256]u16 = undefined;
-    const url_len = std.unicode.utf8ToUtf16Le(&url_buf, UPDATE_URL) catch return error.UrlTooLong;
-    url_buf[url_len] = 0;
-
-    const flags = w32.INTERNET_FLAG_SECURE | w32.INTERNET_FLAG_NO_CACHE_WRITE | w32.INTERNET_FLAG_RELOAD;
-    const conn = w32.InternetOpenUrlW(inet, @ptrCast(&url_buf), null, 0, flags, 0) orelse
-        return error.InternetOpenUrlFailed;
-    defer _ = w32.InternetCloseHandle(conn);
-
-    // Read response (we only need the first ~4KB for tag_name)
-    var response: [4096]u8 = undefined;
-    var total: usize = 0;
-    while (total < response.len) {
-        var bytes_read: u32 = 0;
-        if (w32.InternetReadFile(conn, response[total..].ptr, @intCast(response.len - total), &bytes_read) == 0) {
-            return error.ReadFailed;
-        }
-        if (bytes_read == 0) break;
-        total += bytes_read;
-    }
-
-    // Find "tag_name" in JSON response (simple string search, no JSON parser needed)
-    const json = response[0..total];
-    const needle = "\"tag_name\":\"";
-    const start = std.mem.indexOf(u8, json, needle) orelse return error.TagNotFound;
-    const tag_start = start + needle.len;
-    const tag_end = std.mem.indexOfPos(u8, json, tag_start, "\"") orelse return error.TagNotFound;
-    const tag = json[tag_start..tag_end];
-
-    var result: VersionResult = .{ .tag = undefined, .len = tag.len };
-    if (tag.len > 128) return error.TagTooLong;
-    @memcpy(result.tag[0..tag.len], tag);
-    return result;
+    if (message.stays)
+        _ = w32.KillTimer(hwnd, NOTIF_UPDATE_TIMER_ID)
+    else
+        _ = w32.SetTimer(hwnd, NOTIF_UPDATE_TIMER_ID, 10000, null);
 }
 
 /// Start the quit timer. Called when the last surface closes.
@@ -2273,6 +2456,8 @@ fn showDesktopNotification(self: *App, target: apprt.Target, title: []const u8, 
     const id: u64 = switch (target) {
         .app => 0,
         .surface => |core| blk: {
+            // A closed pane that waits for its undo step stays silent.
+            if (core.rt_surface.isKept()) return;
             core.rt_surface.has_desktop_notifications = true;
             break :blk core.id;
         },
@@ -2286,11 +2471,39 @@ pub fn clearDesktopNotifications(self: *App, surface_id: u64) void {
     self.notifications.clear(self.notificationSink(), surface_id);
 }
 
+/// How long one tick can keep input and painting waiting. Ticks closer
+/// together than this let them go first.
+const tick_limit: std.Io.Duration = .fromMilliseconds(8);
+
 /// Notify the core app of a tick.
 fn tick(self: *App) void {
-    self.core_app.tick(self) catch |err| {
+    // A thread that sends messages all the time posts the next wakeup right
+    // after a tick, and Windows gives out input, painting and timers only
+    // when no posted message is left. The timer comes after all of them.
+    if (self.last_tick) |last| {
+        const waiting = w32.GetQueueStatus(w32.QS_INPUT | w32.QS_HOTKEY | w32.QS_PAINT | w32.QS_TIMER) >> 16;
+        if (waiting != 0 and
+            last.untilNow(global.io(), .awake).toNanoseconds() < tick_limit.toNanoseconds() and
+            w32.SetTimer(self.msg_hwnd, TICK_TIMER_ID, w32.USER_TIMER_MINIMUM, null) != 0) return;
+    }
+    // Before the messages are read, so that a later one posts another wakeup.
+    // A message can open a dialog, whose message loop needs it too.
+    self.wakeup_pending.store(false, .seq_cst);
+    defer self.last_tick = .now(global.io(), .awake);
+
+    const more = self.core_app.tickFor(tick_limit) catch |err| more: {
+        // The message that failed is gone, but not the ones behind it.
         log.err("core app tick error: {}", .{err});
+        break :more true;
     };
+    if (more) self.wakeup();
+}
+
+/// The button of a WM_XBUTTONDOWN or WM_XBUTTONUP message. Back and forward
+/// are buttons 8 and 9, as on the other platforms: terminals report 4 to 7 as
+/// the wheel.
+pub fn sideMouseButton(wparam: usize) input.MouseButton {
+    return if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .nine else .eight;
 }
 
 /// Window procedure for terminal surface child HWNDs (GhosttyTerminal class).
@@ -2326,9 +2539,33 @@ pub fn surfaceWndProc(
         else => {},
     };
 
+    if (!is_surface_window) switch (msg) {
+        w32.WM_LBUTTONDOWN,
+        w32.WM_LBUTTONUP,
+        w32.WM_RBUTTONDOWN,
+        w32.WM_RBUTTONUP,
+        w32.WM_MBUTTONDOWN,
+        w32.WM_MBUTTONUP,
+        w32.WM_XBUTTONDOWN,
+        w32.WM_XBUTTONUP,
+        => return popupMouseButton(surface, hwnd, msg, lparam),
+        else => {},
+    };
+
     switch (msg) {
         Surface.WM_OPAQUE_PRESENTATION_FALLBACK => {
             if (is_surface_window) surface.completeOpaquePresentationFallback();
+            return 0;
+        },
+        Surface.WM_REPLAY_KEY_MESSAGES => {
+            // Posted when an input event ends that deferred key messages.
+            if (is_surface_window) surface.replayKeyMessages();
+            return 0;
+        },
+        w32.WM_TIMER => {
+            if (!is_surface_window or wparam != Surface.TITLE_TIMER_ID)
+                return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
+            surface.showTitle();
             return 0;
         },
         w32.WM_ENTERSIZEMOVE => {
@@ -2386,6 +2623,7 @@ pub fn surfaceWndProc(
                 // Only terminal destruction ends the core surface's native
                 // lifetime. Its owned popups can be destroyed independently.
                 surface.cancelOpaquePresentationFallback();
+                Accessibility.windowDestroyed(hwnd);
                 surface.hwnd = null;
                 surface.core_surface_ready = false;
                 // The window is detached first, so a message dispatched
@@ -2450,12 +2688,9 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_SYSCHAR => {
-            // TranslateMessage is skipped for ordinary keys on terminal
-            // surface windows (see App.translatesMessage), so WM_SYSCHAR
-            // only arrives for a Unicode packet injected while Alt is
-            // held, or via PostMessage or another message loop. Forwarding
-            // it to DefWindowProc would treat it as an unmatched menu
-            // accelerator and ring MessageBeep. Consume it unconditionally.
+            // Forwarding it to DefWindowProc would treat it as an unmatched
+            // menu accelerator and ring MessageBeep, so always consume it.
+            surface.handleSysCharEvent(wparam);
             return 0;
         },
 
@@ -2492,11 +2727,19 @@ pub fn surfaceWndProc(
             // focus dance), so AccWraps that exist there are never
             // destroyed in this re-entrant pattern. Returning 0 here for
             // OBJID_CLIENT prevents AccWrap creation for our surface
-            // windows, breaking the chain at the source. We don't expose
-            // terminal-cell-level accessibility today anyway, so the only
-            // thing this disables is the generic window-frame proxy that
-            // screen readers would otherwise see.
-            if (lparam == w32.OBJID_CLIENT) return 0;
+            // windows, breaking the chain at the source.
+            //
+            // Screen readers read the terminal through UI Automation
+            // instead. Its provider does not have this problem: clients call
+            // it on other threads, and it is not destroyed here (see
+            // Accessibility.zig).
+            switch (w32.objectId(lparam)) {
+                w32.OBJID_CLIENT => return 0,
+                w32.UiaRootObjectId => if (is_surface_window) {
+                    if (surface.handleGetObject(wparam, lparam)) |result| return result;
+                },
+                else => {},
+            }
             return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
 
@@ -2530,11 +2773,6 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_LBUTTONDOWN => {
-            if (is_palette_popup) {
-                const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
-                surface.clickPalette(hwnd, y);
-                return 0;
-            }
             // Take keyboard focus on click. WS_CHILD windows don't
             // auto-focus the way top-level windows do, so without this
             // an active sibling popup edit (tab rename, search, palette)
@@ -2566,18 +2804,14 @@ pub fn surfaceWndProc(
             return 0;
         },
         w32.WM_XBUTTONDOWN => {
-            // X1 = back (button four), X2 = forward (button five). Deliver to
-            // the terminal for mouse reporting instead of the shell nav.
+            // Deliver to the terminal for mouse reporting instead of the
+            // shell's back and forward navigation.
             _ = w32.SetFocus(hwnd);
-            const btn: input.MouseButton =
-                if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .five else .four;
-            surface.handleMouseButton(btn, .press, lparam);
+            surface.handleMouseButton(sideMouseButton(wparam), .press, lparam);
             return 1; // TRUE: handled; suppresses the default WM_APPCOMMAND.
         },
         w32.WM_XBUTTONUP => {
-            const btn: input.MouseButton =
-                if ((wparam >> 16) & 0xFFFF == w32.XBUTTON2) .five else .four;
-            surface.handleMouseButton(btn, .release, lparam);
+            surface.handleMouseButton(sideMouseButton(wparam), .release, lparam);
             return 1;
         },
 
@@ -2589,13 +2823,18 @@ pub fn surfaceWndProc(
         },
 
         w32.WM_MOUSEWHEEL => {
-            surface.handleMouseWheel(wparam, .vertical);
+            surface.handleMouseWheel(wparam, lparam, .vertical);
             return 0;
         },
 
         w32.WM_MOUSEHWHEEL => {
-            surface.handleMouseWheel(wparam, .horizontal);
+            surface.handleMouseWheel(wparam, lparam, .horizontal);
             return 0;
+        },
+
+        w32.WM_CAPTURECHANGED, w32.WM_CANCELMODE => {
+            if (is_surface_window) surface.handleMouseCaptureLost();
+            return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
         },
 
         w32.WM_DROPFILES => {
@@ -2680,19 +2919,48 @@ pub fn surfaceWndProc(
     }
 }
 
+/// A mouse button message on the search bar or the command palette. They
+/// share the terminal's window class, but a click on them is not one in the
+/// pane: the core would take the popup's client position for a cell near the
+/// pane's top left, and the press would take the pane's pointer capture.
+/// The search bar's padding and its match count, a STATIC control that is
+/// transparent to clicks, send theirs here.
+fn popupMouseButton(surface: *Surface, hwnd: w32.HWND, msg: u32, lparam: isize) isize {
+    switch (msg) {
+        w32.WM_LBUTTONDOWN => if (surface.palette_hwnd == hwnd) {
+            const y: i32 = @intCast(@as(i16, @truncate((lparam >> 16) & 0xFFFF)));
+            surface.clickPalette(hwnd, y);
+        } else if (surface.search_edit) |edit| {
+            // Focus on the popup itself would end the search (EN_KILLFOCUS),
+            // so keep it in the search box.
+            _ = w32.SetFocus(edit);
+        },
+        else => {},
+    }
+    // TRUE for an X button: handled, so DefWindowProc sends no WM_APPCOMMAND.
+    return if (msg == w32.WM_XBUTTONDOWN or msg == w32.WM_XBUTTONUP) 1 else 0;
+}
+
 /// A terminal HWND that no live Surface owns. A released pane keeps its
-/// hidden HWND until its window is destroyed, and a pane whose HWND is
-/// replaced detaches the old one before destroying it. Drops can still be
-/// queued for either.
+/// hidden HWND until the message loop destroys it, or until its window is
+/// destroyed on the leak path, and a pane whose HWND is replaced detaches
+/// the old one before destroying it. Drops can still be queued for either.
 fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize) isize {
     switch (msg) {
+        Surface.WM_DESTROY_RELEASED_PANE => {
+            _ = w32.DestroyWindow(hwnd);
+            return 0;
+        },
         // The receiver owns the drop handle, and DefWindowProcW does not
         // release it.
         w32.WM_DROPFILES => {
             if (wparam != 0) w32.DragFinish(@ptrFromInt(wparam));
             return 0;
         },
-        w32.WM_DESTROY => releaseQueuedDrops(hwnd),
+        w32.WM_DESTROY => {
+            releaseQueuedDrops(hwnd);
+            Accessibility.windowDestroyed(hwnd);
+        },
         else => {},
     }
     return w32.DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2705,12 +2973,16 @@ fn unownedSurfaceWndProc(hwnd: w32.HWND, msg: u32, wparam: usize, lparam: isize)
 /// closing the last window posts one before Win32 destroys the HWNDs of the
 /// panes it released, so post the quit again for the message loop.
 fn releaseQueuedDrops(hwnd: w32.HWND) void {
+    releaseQueuedDropsWithNative(hwnd, w32);
+}
+
+fn releaseQueuedDropsWithNative(hwnd: w32.HWND, comptime native: type) void {
     var quit_code: ?usize = null;
     var msg: w32.MSG = undefined;
     while (w32.PeekMessageW(&msg, hwnd, w32.WM_DROPFILES, w32.WM_DROPFILES, w32.PM_REMOVE) != 0) {
         if (msg.message == w32.WM_QUIT) {
             quit_code = msg.wParam;
-        } else if (msg.wParam != 0) w32.DragFinish(@ptrFromInt(msg.wParam));
+        } else if (msg.wParam != 0) native.DragFinish(@ptrFromInt(msg.wParam));
     }
     if (quit_code) |code| w32.PostQuitMessage(@bitCast(@as(u32, @truncate(code))));
 }
@@ -2793,16 +3065,17 @@ fn msgWndProc(
         app.tick();
         return 0;
     }
+    if (msg == w32.WM_TIMER and wparam == TICK_TIMER_ID) {
+        _ = w32.KillTimer(hwnd, TICK_TIMER_ID);
+        app.tick();
+        return 0;
+    }
 
-    if (msg == WM_APP_UPDATE_AVAILABLE) {
-        // wparam = heap pointer to the version string, lparam = length.
-        // We own the buffer and must free it after use.
-        if (wparam != 0 and lparam > 0) {
-            const ptr: [*]u8 = @ptrFromInt(wparam);
-            const len: usize = @intCast(lparam);
-            const ver = ptr[0..len];
-            defer app.core_app.alloc.free(ver);
-            app.showUpdateNotification(ver);
+    if (msg == WM_APP_UPDATE) {
+        if (wparam != 0) {
+            const event: *Updater.Event = @ptrFromInt(wparam);
+            defer event.destroy();
+            app.showUpdateEvent(event);
         }
         return 0;
     }
@@ -2835,19 +3108,20 @@ fn msgWndProc(
             }
             return 0;
         }
-        if (wparam == NOTIF_UPDATE_UID and event == w32.NIN_BALLOONUSERCLICK) {
-            var url_buf: [256]u16 = undefined;
-            const url_len = std.unicode.utf8ToUtf16Le(&url_buf, RELEASES_URL) catch return 0;
-            url_buf[url_len] = 0;
-            _ = w32.ShellExecuteW(
-                null,
-                std.unicode.utf8ToUtf16LeStringLiteral("open"),
-                @ptrCast(&url_buf),
-                null,
-                null,
-                w32.SW_SHOW,
-            );
+        if (wparam == NOTIF_UPDATE_UID and
+            (event == w32.NIN_BALLOONUSERCLICK or event == w32.WM_LBUTTONUP))
+        {
+            app.clickUpdate();
         }
+        return 0;
+    }
+
+    if (msg == w32.WM_TIMER and wparam == UNDO_TIMER_ID) {
+        app.expireUndo(w32.GetTickCount64());
+        return 0;
+    }
+    if (msg == WM_APP_UNDO) {
+        _ = app.applyUndo(if (wparam == 0) .undo else .redo, w32.GetTickCount64());
         return 0;
     }
 
@@ -2869,13 +3143,12 @@ fn msgWndProc(
         _ = app.notifications.dismiss(app.notificationSink(), wparam);
         return 0;
     }
+    if (msg == w32.WM_TIMER and wparam == UPDATE_CHECK_TIMER_ID) {
+        app.startUpdate(.automatic);
+        return 0;
+    }
     if (msg == w32.WM_TIMER and wparam == NOTIF_UPDATE_TIMER_ID) {
-        _ = w32.KillTimer(hwnd, wparam);
-        var nid: w32.NOTIFYICONDATAW = std.mem.zeroes(w32.NOTIFYICONDATAW);
-        nid.cbSize = @sizeOf(w32.NOTIFYICONDATAW);
-        nid.hWnd = hwnd;
-        nid.uID = NOTIF_UPDATE_UID;
-        _ = w32.Shell_NotifyIconW(w32.NIM_DELETE, &nid);
+        app.removeUpdateIcon();
         return 0;
     }
 
@@ -3368,14 +3641,29 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
         quit_code: ?usize = null,
         err: ?anyerror = null,
     };
+    // Records each handle the release passes to DragFinish, and frees only
+    // the drop. Otherwise a call with the quit's exit code shows only by
+    // chance: a zero code is skipped as an empty wParam, and the real
+    // DragFinish on a non-zero one may fail silently or corrupt the heap.
+    const Native = struct {
+        var drop: usize = 0;
+        var finished: [2]usize = undefined;
+        var finish_count: usize = 0;
+
+        fn DragFinish(hdrop: w32.HDROP) void {
+            if (finish_count < finished.len) finished[finish_count] = @intFromPtr(hdrop);
+            finish_count += 1;
+            if (@intFromPtr(hdrop) == drop) w32.DragFinish(hdrop);
+        }
+    };
     const Case = struct {
-        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) void {
-            closeWindow(class_name, inst, exit_code, outcome) catch |err| {
+        fn run(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, observe: bool, outcome: *Outcome) void {
+            closeWindow(class_name, inst, exit_code, observe, outcome) catch |err| {
                 outcome.err = err;
             };
         }
 
-        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, outcome: *Outcome) !void {
+        fn closeWindow(class_name: [*:0]const u16, inst: w32.HINSTANCE, exit_code: i32, observe: bool, outcome: *Outcome) !void {
             const container = try Proc.create(std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), 0, null, inst);
             var container_alive = true;
             defer if (container_alive) {
@@ -3389,24 +3677,170 @@ test "releasing file drops queued for a terminal window keeps a pending quit" {
             const handle = try Surface.testDropHandle(&.{"C:\\drop\\quit.txt"});
             if (w32.PostMessageW(terminal, w32.WM_DROPFILES, handle, 0) == 0) return error.Win32Error;
             w32.PostQuitMessage(exit_code);
-            if (w32.DestroyWindow(container) == 0) return error.Win32Error;
-            container_alive = false;
+            if (observe) {
+                // Release the queue as the terminal's WM_DESTROY does, with
+                // DragFinish observed. The window is destroyed only after
+                // the quit has been taken below.
+                Native.drop = handle;
+                releaseQueuedDropsWithNative(terminal, Native);
+            } else {
+                if (w32.DestroyWindow(container) == 0) return error.Win32Error;
+                container_alive = false;
+            }
             outcome.drop_flags = Proc.GlobalFlags(@ptrFromInt(handle));
             var msg: w32.MSG = undefined;
             if (w32.PeekMessageW(&msg, null, w32.WM_QUIT, w32.WM_QUIT, w32.PM_REMOVE) != 0)
                 outcome.quit_code = msg.wParam;
         }
     };
-    for ([_]i32{ 0, 7 }) |exit_code| {
-        errdefer std.debug.print("failing quit exit code: {d}\n", .{exit_code});
+    const Scenario = struct { exit_code: i32, observe: bool = false };
+    for ([_]Scenario{
+        // First, because passing the exit code to the real DragFinish can
+        // end the process with heap corruption before any assertion runs.
+        .{ .exit_code = 7, .observe = true },
+        .{ .exit_code = 0 },
+        .{ .exit_code = 7 },
+    }) |scenario| {
+        errdefer std.debug.print("failing quit exit code: {d}, DragFinish observed: {}\n", .{ scenario.exit_code, scenario.observe });
+        Native.finish_count = 0;
         var outcome: Outcome = .{};
-        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, exit_code, &outcome });
+        const thread = try std.Thread.spawn(.{}, Case.run, .{ class, instance, scenario.exit_code, scenario.observe, &outcome });
         thread.join();
         if (outcome.err) |err| return err;
         try testing.expectEqual(Proc.GMEM_INVALID_HANDLE, outcome.drop_flags);
-        const expected: usize = @intCast(exit_code);
+        const expected: usize = @intCast(scenario.exit_code);
         try testing.expectEqual(@as(?usize, expected), outcome.quit_code);
+        // DragFinish took the drop handle alone, never the exit code.
+        if (scenario.observe) {
+            try testing.expectEqual(@as(usize, 1), Native.finish_count);
+            try testing.expectEqual(Native.drop, Native.finished[0]);
+        }
     }
+}
+
+test "core tickFor stops at its limit and reports what is left" {
+    const testing = std.testing;
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+
+    // No surface has this ID, so the app drops the messages.
+    const message: CoreApp.Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+    for (0..3) |_| try testing.expect(core.mailbox.push(global.io(), message, .instant) > 0);
+
+    // A limit that has already passed still handles one message.
+    try testing.expect(try core.tickFor(.zero));
+    try testing.expectEqual(2, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.fromMilliseconds(60_000)));
+    try testing.expectEqual(0, core.mailbox.len);
+    try testing.expect(!try core.tickFor(.zero));
+}
+
+test "a tick right after another one lets waiting input, painting and timers go first" {
+    const testing = std.testing;
+    const hinstance = w32.GetModuleHandleW(null).?;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyTickTest");
+    const wc: w32.WNDCLASSEXW = .{
+        .cbSize = @sizeOf(w32.WNDCLASSEXW),
+        .style = 0,
+        .lpfnWndProc = msgWndProc,
+        .cbClsExtra = 0,
+        .cbWndExtra = 0,
+        .hInstance = hinstance,
+        .hIcon = null,
+        .hCursor = null,
+        .hbrBackground = null,
+        .lpszMenuName = null,
+        .lpszClassName = class,
+        .hIconSm = null,
+    };
+    if (w32.RegisterClassExW(&wc) == 0) return error.Win32Error;
+    defer _ = w32.UnregisterClassW(class, hinstance);
+    const hwnd = w32.CreateWindowExW(0, class, class, 0, 0, 0, 0, 0, w32.HWND_MESSAGE, null, hinstance, null) orelse
+        return error.Win32Error;
+    defer _ = w32.DestroyWindow(hwnd);
+
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .config = try Config.default(testing.allocator),
+        .msg_hwnd = hwnd,
+        .hinstance = hinstance,
+    };
+    defer app.config.deinit();
+    _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    defer _ = w32.SetWindowLongPtrW(hwnd, w32.GWLP_USERDATA, 0);
+
+    const mailbox: CoreApp.Mailbox = .{ .rt_app = &app, .mailbox = &core.mailbox };
+    // No surface has this ID, so the app drops the messages.
+    const message: CoreApp.Message = .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } };
+
+    // A timer stands for input and painting, which also wait until no posted
+    // message is left.
+    const other_timer = w32.SetTimer(null, 0, w32.USER_TIMER_MINIMUM, null);
+    if (other_timer == 0) return error.Win32Error;
+    defer _ = w32.KillTimer(null, other_timer);
+    const armed = w32.GetTickCount64();
+    while (w32.GetQueueStatus(w32.QS_TIMER) >> 16 == 0) {
+        if (w32.GetTickCount64() - armed > 10_000) return error.NoTimer;
+        try std.Thread.yield();
+    }
+
+    // The first tick runs at once.
+    _ = mailbox.push(message, .instant);
+    app.tick();
+    try testing.expectEqual(0, core.mailbox.len);
+
+    // The next one comes too soon after it.
+    app.last_tick = .now(global.io(), .awake);
+    _ = mailbox.push(message, .instant);
+    app.tick();
+    try testing.expectEqual(1, core.mailbox.len);
+    try testing.expect(app.wakeup_pending.load(.seq_cst));
+
+    // It is only delayed.
+    const start = w32.GetTickCount64();
+    var msg: w32.MSG = undefined;
+    while (core.mailbox.len > 0) {
+        if (w32.GetTickCount64() - start > 10_000) return error.TickLost;
+        if (w32.PeekMessageW(&msg, null, 0, 0, w32.PM_REMOVE) != 0) _ = w32.DispatchMessageW(&msg);
+    }
+}
+
+test "a thread of a closing surface does not wait for room in the app's mailbox" {
+    const testing = std.testing;
+    var core: CoreApp = undefined;
+    try core.init(testing.allocator);
+    defer core.deinit();
+    // Without a window, wakeups do nothing.
+    var app: App = undefined;
+    app.msg_hwnd = null;
+    const surface = try testing.allocator.create(CoreSurface);
+    defer testing.allocator.destroy(surface);
+    surface.id = 1;
+    surface.closing = .init(false);
+    const mailbox: apprt.surface.Mailbox = .{
+        .surface = surface,
+        .app = .{ .rt_app = &app, .mailbox = &core.mailbox },
+    };
+    while (mailbox.push(.ring_bell, .instant) > 0) {}
+
+    const Sender = struct {
+        fn run(target: apprt.surface.Mailbox, sent: *usize) void {
+            // Too long for the small variant, so testing.allocator reports
+            // it if the message is dropped and not freed.
+            const pwd: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('/');
+            const request = apprt.surface.Message.WriteReq.init(testing.allocator, @as([]const u8, &pwd)) catch unreachable;
+            sent.* = target.push(.{ .pwd_change = request }, .forever);
+        }
+    };
+    var sent: usize = 1;
+    const thread = try std.Thread.spawn(.{}, Sender.run, .{ mailbox, &sent });
+    surface.closing.store(true, .release);
+    thread.join();
+    try testing.expectEqual(0, sent);
 }
 
 test "export terminal IO requires a surface target" {
@@ -3527,57 +3961,32 @@ test "update check off skips startup before accessing application state" {
     var app: App = undefined;
     app.config.@"auto-update" = .off;
     // No core_app or message window is needed when checks are disabled.
-    app.startUpdateCheck(false);
+    app.startUpdate(.automatic);
 }
 
-test "update check timestamp throttles automatic checks and manual checks refresh" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
-    defer alloc.free(root);
-    const path = try std.fs.path.join(alloc, &.{ root, "ghostty", "update_check_at" });
-    defer alloc.free(path);
-
-    const now: i64 = 1_800_000_000;
-    try testing.expect(shouldRunUpdateCheckAt(alloc, path, now, false));
-    try testing.expect(!shouldRunUpdateCheckAt(alloc, path, now + 1, false));
-    try testing.expect(!shouldRunUpdateCheckAt(alloc, path, now + UPDATE_CHECK_INTERVAL_SECS - 1, false));
-    {
-        const contents = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(32));
-        defer alloc.free(contents);
-        try testing.expectEqual(now, try std.fmt.parseInt(i64, contents, 10));
+test "update messages fit their notification" {
+    const t = std.testing;
+    const data: w32.NOTIFYICONDATAW = undefined;
+    for (std.enums.values(Updater.Event.Kind)) |kind| {
+        var event: Updater.Event = .{ .kind = kind, .channel = .tip };
+        event.version_len = event.version_buf.len;
+        @memset(&event.version_buf, '9');
+        event.manager_len = event.manager_buf.len;
+        @memset(&event.manager_buf, 'm');
+        var buf: [256]u8 = undefined;
+        const message = try UpdateMessage.init(&buf, &event);
+        try t.expect(message.title.len > 0 and message.title.len < data.szInfoTitle.len);
+        try t.expect(message.body.len > 0 and message.body.len < data.szInfo.len);
     }
-    try testing.expect(shouldRunUpdateCheckAt(alloc, path, now + UPDATE_CHECK_INTERVAL_SECS, false));
-    try testing.expect(shouldRunUpdateCheckAt(alloc, path, now + UPDATE_CHECK_INTERVAL_SECS + 1, true));
-    {
-        const contents = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(32));
-        defer alloc.free(contents);
-        try testing.expectEqual(now + UPDATE_CHECK_INTERVAL_SECS + 1, try std.fmt.parseInt(i64, contents, 10));
-    }
-}
 
-test "update check recovers from invalid and future timestamps" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
-    defer alloc.free(root);
-    const path = try std.fs.path.join(alloc, &.{ root, "update_check_at" });
-    defer alloc.free(path);
-
-    const now: i64 = 1_800_000_000;
-    for ([_][]const u8{ "", "invalid", "1800000001", "9223372036854775807", "-9223372036854775808" }) |text| {
-        try tmp.dir.writeFile(io, .{ .sub_path = "update_check_at", .data = text });
-        try testing.expect(shouldRunUpdateCheckAt(alloc, path, now, false));
-        const contents = try tmp.dir.readFileAlloc(io, "update_check_at", alloc, .limited(32));
-        defer alloc.free(contents);
-        try testing.expectEqual(now, try std.fmt.parseInt(i64, contents, 10));
-    }
+    var event: Updater.Event = .{ .kind = .installable };
+    const version = "1.4.2-tip.6+8ad58fd83";
+    @memcpy(event.version_buf[0..version.len], version);
+    event.version_len = version.len;
+    var buf: [256]u8 = undefined;
+    const message = try UpdateMessage.init(&buf, &event);
+    try t.expect(message.click == .install);
+    try t.expect(std.mem.startsWith(u8, message.body, "Version 1.4.2-tip.6 is available."));
 }
 
 test "native desktop notifications replace by pane and content, route clicks, and withdraw on focus and teardown" {
@@ -3695,7 +4104,7 @@ test "native desktop notifications replace by pane and content, route clicks, an
 
     // A noisy pane evicts only its own oldest notice.
     Mock.fail = false;
-    app.showDesktopNotification(.app, "Ghostty", "Persistent");
+    app.showDesktopNotification(.app, product.name, "Persistent");
     const independent = Mock.last;
     var oldest: u32 = 0;
     for (0..65) |i| {
@@ -3708,4 +4117,22 @@ test "native desktop notifications replace by pane and content, route clicks, an
     app.clearDesktopNotifications(a.surface.id);
     _ = msgWndProc(hwnd, WM_APP_TRAY, independent, w32.NIN_BALLOONHIDE);
     try t.expectEqual(@as(usize, 0), app.notifications.entries.items.len);
+}
+
+test "undo and redo report nothing to do on empty stacks" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var core: CoreApp = undefined;
+    try core.init(alloc);
+    defer core.deinit();
+    var app: App = .{
+        .core_app = &core,
+        .hinstance = w32.GetModuleHandleW(null) orelse return error.Win32Error,
+        .config = try Config.default(alloc),
+    };
+    defer app.config.deinit();
+    defer app.undo.clear(alloc, &app);
+    try testing.expect(!app.requestUndo(.undo));
+    try testing.expect(!app.requestUndo(.redo));
+    try testing.expect(!app.applyUndo(.undo, 0));
 }

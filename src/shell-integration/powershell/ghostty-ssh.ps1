@@ -4,13 +4,18 @@
 $commandLine = [Environment]::GetCommandLineArgs()
 $fileOption = [Array]::IndexOf($commandLine, '-File')
 $start = New-Object System.Diagnostics.ProcessStartInfo
-$start.FileName = Join-Path $env:GHOSTTY_BIN_DIR 'ghostty.exe'
+$binName = if ($env:GHOSTTY_BIN_NAME) { $env:GHOSTTY_BIN_NAME } else { 'ghostty' }
+$start.FileName = Join-Path $env:GHOSTTY_BIN_DIR "$binName.exe"
 $start.UseShellExecute = $false
 $start.WorkingDirectory = [Environment]::CurrentDirectory
+# The first argument is the policy variable of the calling session.
+$policy = $commandLine[$fileOption + 2].Substring('policy='.Length)
+if ($policy) { $start.EnvironmentVariables['PSExecutionPolicyPreference'] = $policy }
+else { $start.EnvironmentVariables.Remove('PSExecutionPolicyPreference') }
 
 # .NET Framework (Windows PowerShell 5.1) accepts only a single command line.
 # Double backslashes before a literal quote or the closing argument quote.
-$quoted = for ($i = $fileOption + 2; $i -lt $commandLine.Count; $i++) {
+$quoted = for ($i = $fileOption + 3; $i -lt $commandLine.Count; $i++) {
     $arg = [regex]::Replace($commandLine[$i], '(\\*)"', '$1$1\"')
     '"' + [regex]::Replace($arg, '(\\+)$', '$1$1') + '"'
 }

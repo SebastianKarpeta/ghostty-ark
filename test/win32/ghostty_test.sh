@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ghostty Win32 Test Runner
-# Runs from WSL2, launches ghostty.exe on Windows side, validates behavior
+# Runs from WSL2, launches ghostwin.exe on Windows side, validates behavior
 #
 # Usage:
 #   ./ghostty_test.sh [test_name]    Run a specific test
@@ -12,15 +12,66 @@ set -uo pipefail
 # Most legacy cases use desktop-global keyboard/mouse injection. Refuse them
 # before launching or cleaning up anything on a developer's shared desktop.
 case "${1:-all}" in
-    list|resize|window_properties|program_window_resize|tab_overview|reply_feedback|mouse_reporting|visibility|window_lifecycle|scrollback_compression|injected_text|toggle_opacity) ;;
+    list|resize|window_properties|program_window_resize|tab_overview|reply_feedback|mouse_reporting|visibility|window_lifecycle|undo|scrollback_compression|injected_text|accessibility|output_flood|toggle_opacity) ;;
     *)
         if [ "${GHOSTTY_TEST_ISOLATED_DESKTOP:-}" != "1" ]; then
             echo "Input tests require a dedicated desktop and GHOSTTY_TEST_ISOLATED_DESKTOP=1." >&2
-            echo "Safe cases: program_window_resize, tab_overview, reply_feedback, mouse_reporting, visibility, window_lifecycle, scrollback_compression, injected_text, resize, window_properties, toggle_opacity." >&2
+            echo "Safe cases: program_window_resize, tab_overview, reply_feedback, mouse_reporting, visibility, window_lifecycle, undo, scrollback_compression, injected_text, accessibility, output_flood, resize, window_properties, toggle_opacity." >&2
             exit 2
         fi
         ;;
 esac
+
+list_tests() {
+    echo "Available tests:"
+    echo "  launch_and_close    — Launch ghostty, verify window, close it"
+    echo "  window_properties   — Check window dimensions and visibility"
+    echo "  keyboard_input      — Send keystrokes, screenshot output"
+    echo "  resize              — Window resize behavior (not yet implemented)"
+    echo "  multiple_windows    — Multiple window lifecycle"
+    echo "  clipboard           — Copy/paste functionality"
+    echo "  config_file         — Config file loading with custom settings"
+    echo "  scrollbar           — Auto-hide overlay scrollbar fade-in/out lifecycle"
+    echo "  close_confirmation  — Close blocked by confirmation dialog"
+    echo "  url_detection       — URL displayed in terminal for Ctrl+click"
+    echo "  auto_update_settings — Automatic update modes and forced manual checks"
+    echo "  program_window_resize — Opt-in CSI 8 t resize and zero dimensions"
+    echo "  tab_overview       — Search, switch, close, and exit with owned HWNDs"
+    echo "  reply_feedback     — Echoed replies stop after an SSH-style disconnect (WSL)"
+    echo "  mouse_reporting    — Stale SGR tracking resets at the WSL zsh prompt"
+    echo "  visibility         — Hidden windows, zoom, minimize, and quick-terminal reports"
+    echo "  window_lifecycle   — Window navigation, directory inheritance, and application quit"
+    echo "  undo               — Undo and redo of closed tabs, splits and windows"
+    echo "  scrollback_compression — Compare history memory, search, and rendered colors with compression on and off"
+    echo "  injected_text      — Unicode packet (VK_PACKET) and posted characters reach the program once"
+    echo "  accessibility      — Screen reader text, events and focus changes through UI Automation"
+    echo "  output_flood       — The window answers while a program changes titles, folders or progress nonstop"
+    echo "  notifications      — Desktop notification via OSC 9"
+    echo "  window_size_config — Custom window size from config"
+    echo "  search             — Search bar open/close/input"
+    echo "  config_reload      — Live config reload changes background"
+    echo "  new_tab            — Ctrl+Shift+T opens tab in same window"
+    echo "  tab_switch         — Switch between tabs without crash"
+    echo "  tab_close          — Close tab, verify window survives"
+    echo "  toggle_opacity     — Window launches with background opacity"
+    echo "  command_palette    — Command palette open/close/filter"
+    echo "  tab_drag           — Tab drag reorder (partial, needs manual)"
+    echo "  tab_rename         — Inline tab rename (partial, needs manual)"
+    echo "  splits             — Split panes create/close lifecycle"
+    echo "  font_size          — Font zoom in/out/reset"
+    echo "  fullscreen         — Fullscreen toggle via Ctrl+Enter"
+    echo "  open_config        — Open config file in editor"
+    echo "  window_title_actions — Set and prompt for a native window title"
+    echo "  move_tab_to_new_window — Detach a live tab into a new window"
+    echo "  open_config_new_window — Open config in a new editor window"
+    echo "  quick_terminal     — Quick terminal toggle with keybinding"
+}
+
+# Listing needs neither a build nor a staging directory.
+if [ "${1:-all}" = list ]; then
+    list_tests
+    exit 0
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -40,7 +91,7 @@ LOCAL_EXE="$(wslpath -w "$LOCAL_STAGE")\\ghostty-test.exe"
 echo "Copying exe to local path to avoid security prompts..."
 # Keep the matching console backend beside the test executable. A unique
 # directory avoids replacing a DLL or host still used by another test run.
-if ! cp "$REPO_DIR/zig-out/bin/ghostty.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
+if ! cp "$REPO_DIR/zig-out/bin/ghostwin.exe" "$LOCAL_STAGE/ghostty-test.exe" ||
     ! cp "$REPO_DIR/zig-out/bin/conpty.dll" "$REPO_DIR/zig-out/bin/OpenConsole.exe" "$LOCAL_STAGE/"; then
     rm -rf "$LOCAL_STAGE"
     exit 1
@@ -730,11 +781,18 @@ test_visibility() {
 }
 
 test_window_case() {
-    local name="$1" script
+    local name="$1" script rc
     echo "▶ test_$name (test-owned HWND messages only)"
     script="$(wslpath -w "$SCRIPT_DIR/test_$name.ps1")"
-    if powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" -ExePath "$GHOSTTY_EXE"; then
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" -ExePath "$GHOSTTY_EXE"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
         PASS=$((PASS + 1))
+    elif [ "$rc" -eq 77 ]; then
+        # The script found an environment it cannot test in, such as the
+        # lock screen.
+        echo "  ⊘ Skipped by the environment"
+        SKIP=$((SKIP + 1))
     else
         FAIL=$((FAIL + 1))
     fi
@@ -1752,48 +1810,6 @@ CFGEOF
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-list_tests() {
-    echo "Available tests:"
-    echo "  launch_and_close    — Launch ghostty, verify window, close it"
-    echo "  window_properties   — Check window dimensions and visibility"
-    echo "  keyboard_input      — Send keystrokes, screenshot output"
-    echo "  resize              — Window resize behavior (not yet implemented)"
-    echo "  multiple_windows    — Multiple window lifecycle"
-    echo "  clipboard           — Copy/paste functionality"
-    echo "  config_file         — Config file loading with custom settings"
-    echo "  scrollbar           — Auto-hide overlay scrollbar fade-in/out lifecycle"
-    echo "  close_confirmation  — Close blocked by confirmation dialog"
-    echo "  url_detection       — URL displayed in terminal for Ctrl+click"
-    echo "  auto_update_settings — Automatic update modes and forced manual checks"
-    echo "  program_window_resize — Opt-in CSI 8 t resize and zero dimensions"
-    echo "  tab_overview       — Search, switch, close, and exit with owned HWNDs"
-    echo "  reply_feedback     — Echoed replies stop after an SSH-style disconnect (WSL)"
-    echo "  mouse_reporting    — Stale SGR tracking resets at the WSL zsh prompt"
-    echo "  visibility         — Hidden windows, zoom, minimize, and quick-terminal reports"
-    echo "  window_lifecycle   — Window navigation, directory inheritance, and application quit"
-    echo "  scrollback_compression — Compare history memory, search, and rendered colors with compression on and off"
-    echo "  injected_text      — Unicode packet (VK_PACKET) and posted characters reach the program once"
-    echo "  notifications      — Desktop notification via OSC 9"
-    echo "  window_size_config — Custom window size from config"
-    echo "  search             — Search bar open/close/input"
-    echo "  config_reload      — Live config reload changes background"
-    echo "  new_tab            — Ctrl+Shift+T opens tab in same window"
-    echo "  tab_switch         — Switch between tabs without crash"
-    echo "  tab_close          — Close tab, verify window survives"
-    echo "  toggle_opacity     — Window launches with background opacity"
-    echo "  command_palette    — Command palette open/close/filter"
-    echo "  tab_drag           — Tab drag reorder (partial, needs manual)"
-    echo "  tab_rename         — Inline tab rename (partial, needs manual)"
-    echo "  splits             — Split panes create/close lifecycle"
-    echo "  font_size          — Font zoom in/out/reset"
-    echo "  fullscreen         — Fullscreen toggle via Ctrl+Enter"
-    echo "  open_config        — Open config file in editor"
-    echo "  window_title_actions — Set and prompt for a native window title"
-    echo "  move_tab_to_new_window — Detach a live tab into a new window"
-    echo "  open_config_new_window — Open config in a new editor window"
-    echo "  quick_terminal     — Quick terminal toggle with keybinding"
-}
-
 run_test() {
     case "$1" in
         launch_and_close)    test_launch_and_close ;;
@@ -1812,7 +1828,7 @@ run_test() {
         reply_feedback)      test_reply_feedback ;;
         mouse_reporting)     test_mouse_reporting ;;
         visibility)          test_visibility ;;
-        window_lifecycle|scrollback_compression|injected_text) test_window_case "$1" ;;
+        window_lifecycle|undo|scrollback_compression|injected_text|accessibility|output_flood) test_window_case "$1" ;;
         notifications)       test_notifications ;;
         window_size_config)  test_window_size_config ;;
         search)              test_search ;;
@@ -1839,9 +1855,6 @@ run_test() {
 trap cleanup EXIT
 
 case "${1:-all}" in
-    list)
-        list_tests
-        ;;
     all)
         echo "Running all Ghostty Win32 tests..."
         echo "Exe: $GHOSTTY_EXE"
@@ -1879,10 +1892,13 @@ case "${1:-all}" in
         test_visibility
         echo ""
         test_window_case window_lifecycle
+        test_window_case undo
         echo ""
         test_window_case scrollback_compression
         echo ""
         test_window_case injected_text
+        test_window_case accessibility
+        test_window_case output_flood
         echo ""
         test_notifications
         echo ""

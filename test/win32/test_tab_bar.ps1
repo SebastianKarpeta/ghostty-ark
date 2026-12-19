@@ -349,6 +349,9 @@ function Start-Run([double]$opacity,[string]$name,[bool]$confirm=$false,[string]
     $foreground=if($name -eq 'light'){'#1e1e2e'}else{'#ffffff'}
     $configLines=@(('command = pwsh.exe -NoLogo -NoProfile -File "'+$fixture+'"'),('background-opacity = '+$opacity.ToString([Globalization.CultureInfo]::InvariantCulture)),('background = '+$background),('foreground = '+$foreground),'background-blur = false','font-family = Consolas','font-size = 14',('window-show-tab-bar = '+$showTabBar),'shell-integration = none',('confirm-close-surface = '+$confirm.ToString().ToLowerInvariant()),'cursor-style-blink = false','auto-update = off','keybind = f9=new_tab','keybind = f4=next_tab')
     if($name.StartsWith('close-')){$configLines+='keybind = f8=new_split:right'}
+    # A closed pane must be gone at once: these cases count the panes that
+    # are left. test_undo.ps1 covers the time a close can be undone.
+    $configLines+='undo-timeout = 0'
     $configLines+=$extraConfig
     $configLines|Set-Content -Encoding utf8 $run.Config
     $start=[Diagnostics.ProcessStartInfo]::new();$start.FileName=$stagedExecutable;$start.WorkingDirectory=$work;$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true;$start.Environment['GHOSTTY_RESOURCES_DIR']=Join-Path $stagedShare 'ghostty';$start.Environment['GHOSTTY_TAB_TEST_STATE']=$run.State
@@ -513,7 +516,7 @@ function Run-Indicators {
     Wait-For $run 'read-only pane requires confirmation after child exit' {@(Dialogs $run).Count -eq 1}
     $dialog=@(Dialogs $run)[0]
     $message=@([TabBarTestNative]::Find('Static',$dialog,$true) | ForEach-Object{[TabBarTestNative]::Text($_)})
-    Check (([TabBarTestNative]::Text($dialog) -eq 'Ghostty') -and ($message -like '*Close anyway?*') -and
+    Check (([TabBarTestNative]::Text($dialog) -eq 'GhostWin') -and ($message -like '*Close anyway?*') -and
         (Visible-Tab $run $first) -and 'Read-only' -in @(StatusLabels)) 'read-only pane retains its status pending close confirmation' @{Target=$first;Survivor=$second}
     Answer-Dialog $run 1
     Wait-For $run 'closing selected pane clears its status' {

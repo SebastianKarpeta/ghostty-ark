@@ -1,7 +1,7 @@
 # Ghostty shell integration
 export module ghostty {
   def has_feature [feature: string] {
-    $feature in ($env.GHOSTTY_SHELL_FEATURES | default "" | split row ',')
+    $feature in ($env.GHOSTTY_SHELL_FEATURES? | default "" | split row ',')
   }
 
   # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration
@@ -13,7 +13,7 @@ export module ghostty {
       return
     }
 
-    let ghostty = ($env.GHOSTTY_BIN_DIR? | default "") | path join "ghostty"
+    let ghostty = ($env.GHOSTTY_BIN_DIR? | default "") | path join ($env.GHOSTTY_BIN_NAME? | default "ghostty")
     mut flags = []
     if not (has_feature "ssh-env") {
       $flags = ($flags ++ ["--forward-env=false"])

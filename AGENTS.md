@@ -12,7 +12,10 @@ A file for [guiding coding agents](https://agents.md/).
   - Prefer to run targeted tests with `-Dtest-filter` because the full
     test suite is slow to run.
 - **Test filter (Zig)**: `zig build test -Dtest-filter=<test name>`
-- **Formatting (Zig)**: `zig fmt .`
+- **Formatting (Zig)**: `zig fmt --exclude zig-pkg .`
+  - Check without rewriting: `zig fmt --check --exclude zig-pkg .`
+  - `zig-pkg/` holds the fetched, git-ignored package sources; plain
+    `zig fmt .` would rewrite them.
 - **Formatting (Swift)**: `swiftlint lint --strict --fix`
 - **Formatting (other)**: `prettier -w .`
 
@@ -34,6 +37,7 @@ A file for [guiding coding agents](https://agents.md/).
 - Native Windows app: `src/apprt/win32/`
 - Windows integration tests: `test/win32/`
 - Windows resources and packaging: `dist/windows/`
+- Project site (ghostwin.dev): `site/`, see `site/README.md`
 
 ## Windows Development
 
@@ -52,7 +56,7 @@ A file for [guiding coding agents](https://agents.md/).
   (`GHOSTTY_ZIG_CACHE_LIMIT_MIB`), and hold the cache guard through the
   build. The desktop and packaging helpers use them automatically. Direct
   `zig build` still checks cache size but does not prune during compilation.
-- Agents must automatically refresh the **Ghostty Dev** desktop shortcut after
+- Agents must automatically refresh the **GhostWin Dev** desktop shortcut after
   every successful local Windows application build. From WSL, use
   `bash dist/windows/build-desktop.sh` (set `ZIG=/path/to/zig` when needed)
   for normal builds; it builds and publishes the executable and matching
@@ -74,15 +78,20 @@ A file for [guiding coding agents](https://agents.md/).
   manual verification.
 - Global-input tests require a dedicated, isolated desktop. Never set
   `GHOSTTY_TEST_ISOLATED_DESKTOP=1` on a shared working desktop. The `all`
-  suite and standalone tab/split/IME scripts are for that isolated desktop only.
+  suite and standalone tab and split scripts are for that isolated desktop only.
 - Launch automated tests from a local Windows path such as `%TEMP%`, not a
   WSL UNC path. The test harness handles this for the main executable.
 - Run standalone Zig test binaries with `test/win32/run_unit_tests.ps1`
-  through `powershell.exe`. It stages the binary with the console runtime and
-  snapshot/font fixtures in a local `%TEMP%` directory and removes that
-  directory afterwards. Pass `-Keep` only when you will inspect and then delete
-  the directory yourself. `test/win32/test_unit_stage.ps1` tests the script;
-  run it under both PowerShell engines.
+  through `powershell.exe`. It stages the binary with the console runtime, the
+  snapshot/font fixtures and the stream fuzz corpus in a local `%TEMP%`
+  directory and removes that directory afterwards. A test that reads another
+  checkout path relative to its working directory needs that path in the
+  script's fixture list; otherwise the path is missing from the staging
+  directory. Pass `-Keep` only when you will inspect and then delete the
+  directory yourself. Bound a run that may hang with `-TimeoutSeconds <n>`
+  (exit status 124), not with an outer WSL `timeout`, which leaves the test
+  running. `test/win32/test_unit_stage.ps1` tests the script; run it under
+  both PowerShell engines.
 - Test PowerShell integration without GUI/input using
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File test/win32/test_shell_integration.ps1`;
   repeat with `pwsh.exe`. Keep the integration script compatible with Windows
@@ -93,22 +102,48 @@ A file for [guiding coding agents](https://agents.md/).
 
 ### Windows Resources and Packaging
 
-- Create the portable release ZIP with `bash dist/windows/package.sh`.
-- Keep `ghostty.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
+- Create a local portable ZIP with `bash dist/windows/package.sh`. It builds
+  and then runs `dist/windows/package.ps1`, the script CI uses. Published
+  files come from CI, never from a local build.
+- Keep `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
   `share/` tree in the packaged relative layout. Copy both console runtime
   files alongside staged Windows test executables too. The pinned Microsoft
   backend avoids query/reply loops in the inbox Windows console host.
   `share/terminfo/ghostty.terminfo` is the resource-directory sentinel;
   omitting it causes bundled themes and shell integration discovery to fail.
 - The package script produces
-  `dist/windows/ghostty-windows-x64-<version>.zip`.
+  `dist/windows/ghostwin-x64-<version>.zip` and, when Inno Setup 6 is
+  installed or `GHOSTWIN_ISCC` names its `ISCC.exe`,
+  `ghostwin-x64-<version>-setup.exe`.
+- Never change the `AppGuid` in `dist/windows/installer/ghostwin.iss`: updates
+  and the uninstall entry find an installation by it.
+- An installer run must not close or damage a running GhostWin. Remove old
+  `app-<version>\` directories only after every `ghostwin-*.old.exe` could be
+  deleted; Windows lets the directory of a running version be renamed and
+  emptied. After changing the installer, run `test/win32/test_installer.ps1`
+  under both PowerShell engines.
+- winget and Scoop manifests come from the templates in
+  `dist/windows/packaging/`. Never change the package names
+  (`shiweis.GhostWin`, `ghostwin`). Run `test/win32/test_listings.ps1` without
+  arguments after a change; `-PackageDir` installs the real GhostWin and is for
+  CI only. Submitting a listing is a maintainer operation.
 - Windows release tags use `win-vX.Y.Z` so they do not collide with upstream
-  `vX.Y.Z` tags. Build from the exact release tag so the binary and ZIP obtain
-  the intended semantic version.
-- For a release, update `CHANGELOG.md` and all numeric/string version fields in
-  `dist/windows/ghostty.rc`, commit those changes, create and push the annotated
-  `win-vX.Y.Z` tag, package and test that tagged commit, then attach the ZIP to
-  the matching GitHub release. Publishing is a maintainer operation.
+  `vX.Y.Z` tags. Local release packaging (`package.sh --release`) must run on the
+  exact release tag so the binary and ZIP obtain the intended semantic
+  version; CI builds published releases from the tag by itself.
+- For a release, follow "Releases" in `DEVELOPMENT.md`. The Windows Promote
+  workflow, run on `main`, updates `CHANGELOG.md` and the version fields in
+  `dist/windows/ghostty.rc`, commits, pushes the annotated `win-vX.Y.Z` tag
+  and starts the Windows Release workflow, which tests the tag and publishes
+  the GitHub release, or leaves a draft when asked to. Starting a release is a maintainer operation; keep
+  `## Unreleased` in `CHANGELOG.md` current so that it can be cut at any time.
+- Every push to `main` that passes Windows CI and changes more than
+  documentation, tests, images or the project site is published as the
+  rolling `tip` pre-release. Do not move the `tip` tag or edit that release
+  by hand.
+- A change that touches only `site/` or `.github/workflows/site.yml` does
+  not run Windows CI. After changing the site, run `npm run build` and
+  `npm run check` in `site/`.
 
 ### Win32 Implementation Notes
 

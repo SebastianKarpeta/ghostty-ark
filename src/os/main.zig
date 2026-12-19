@@ -64,6 +64,7 @@ test {
     _ = edit;
     _ = i18n;
     _ = path;
+    _ = resourcesdir;
     _ = uri;
     _ = shell;
 
@@ -72,5 +73,6 @@ test {
     } else if (comptime builtin.target.os.tag.isDarwin()) {
         _ = mach;
         _ = macos;
+        _ = CFReleaseThread;
     }
 }

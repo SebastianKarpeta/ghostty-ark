@@ -2317,6 +2317,26 @@ keybind: Keybinds = .{},
 ///   * `end` - Insert the new tab at the end of the tab list.
 @"window-new-tab-position": WindowNewTabPosition = .current,
 
+/// Which tab to focus after the currently focused tab is closed.
+///
+/// Valid values:
+///
+///   * `right` - Focus the tab to the right of the closed tab. This is the
+///     default.
+///
+///   * `left` - Focus the tab to the left of the closed tab.
+///
+/// Left and right refer to the tab bar as displayed, so they keep their
+/// meaning in right-to-left locales where the tab bar is mirrored.
+///
+/// If the closed tab is on the far edge in the chosen direction (the
+/// leftmost tab with `left`, or the rightmost tab with `right`), focus
+/// falls back to the only available neighbor. Closing a tab that is not
+/// currently focused never changes which tab is focused.
+///
+/// Available since: 1.5.0
+@"window-close-tab-focus": WindowCloseTabFocus = .right,
+
 /// Whether to show the tab bar.
 ///
 /// Valid values:
@@ -2734,7 +2754,7 @@ keybind: Keybinds = .{},
 /// `1h1h` is equivalent to `2h`. This is confusing and should be avoided.
 /// A future update may disallow this.
 ///
-/// This configuration is only supported on macOS. Linux doesn't
+/// This configuration is supported on macOS and Windows. Linux doesn't
 /// support undo operations at all so this configuration has no
 /// effect.
 ///
@@ -3983,10 +4003,14 @@ term: []const u8 = "xterm-ghostty",
 /// macOS and Windows. Linux builds are distributed via package managers
 /// that are not centrally controlled by Ghostty.
 ///
-/// On Windows, automatic checks run at startup, at most once per hour.
-/// `download` behaves like `check`; updates are not downloaded or installed
-/// automatically. If unset, automatic checks are enabled. An explicit
+/// On Windows, automatic checks run at startup and once a day after that, at
+/// most once per hour. If unset, this is `check`. An explicit
 /// `check_for_updates` action always checks, even with `off` or a recent check.
+/// Only a copy that the installer put there can be updated from within
+/// Ghostty: with `check`, clicking the notification installs the update, and
+/// with `download` it is installed without asking. Open terminals keep running
+/// on the old version until you close them. For a portable copy, both values
+/// only notify.
 ///
 /// Checking or downloading an update does not send any information to
 /// the project beyond standard network information mandated by the
@@ -4001,7 +4025,8 @@ term: []const u8 = "xterm-ghostty",
 ///  * `check` - Check for updates and notify the user if an update is
 ///    available, but do not automatically download or install the update.
 ///  * `download` - Check for updates, automatically download the update,
-///    notify the user, but do not automatically install the update.
+///    and notify the user. On macOS, do not automatically install the update.
+///    On Windows, also install it, as described above.
 ///
 /// On macOS, if unset, we defer to Sparkle's default behavior, which respects the
 /// preference stored in the standard user defaults (`defaults(1)`).
@@ -4025,10 +4050,13 @@ term: []const u8 = "xterm-ghostty",
 ///    beta testing by thousands of people. It is generally stable but
 ///    will likely have more bugs than the stable channel.
 ///
-/// Changing this configuration requires a full restart of
-/// Ghostty to take effect.
+/// Changing this value at runtime takes effect at the next update check.
 ///
-/// This only works on macOS since only macOS has an auto-update feature.
+/// Ghostty never installs an older version. After changing `tip` to `stable`,
+/// the current version stays until a newer stable release exists.
+///
+/// This only works on macOS and Windows since only they have an auto-update
+/// feature.
 @"auto-update-channel": ?build_config.ReleaseChannel = null,
 
 /// This is set by the CLI parser for deinit.
@@ -4204,6 +4232,41 @@ test "handle bom in config files" {
         try testing.expectEqual(
             2500,
             cfg.@"abnormal-command-exit-runtime",
+        );
+    }
+}
+
+test "window-close-tab-focus" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Default is right.
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.finalize();
+        try testing.expectEqual(
+            WindowCloseTabFocus.right,
+            cfg.@"window-close-tab-focus",
+        );
+    }
+
+    // Explicit left parses.
+    {
+        const data = "window-close-tab-focus = left\n";
+        var reader: std.Io.Reader = .fixed(data);
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.loadReader(
+            alloc,
+            &reader,
+            "/home/ghostty/.config/ghostty/config.ghostty",
+        );
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqual(
+            WindowCloseTabFocus.left,
+            cfg.@"window-close-tab-focus",
         );
     }
 }
@@ -5036,7 +5099,7 @@ fn compatGtkTabsLocation(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "gtk-tabs-location"));
 
@@ -5053,7 +5116,7 @@ fn compatGtkSingleInstance(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "gtk-single-instance"));
 
@@ -5070,7 +5133,7 @@ fn compatCursorInvertFgBg(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "cursor-invert-fg-bg"));
 
@@ -5097,7 +5160,7 @@ fn compatSelectionInvertFgBg(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "selection-invert-fg-bg"));
 
@@ -5115,7 +5178,7 @@ fn compatBoldIsBright(
     alloc: Allocator,
     key: []const u8,
     value_: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "bold-is-bright"));
 
@@ -5132,7 +5195,7 @@ fn compatMacOSDockDropBehavior(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "macos-dock-drop-behavior"));
 
@@ -5149,7 +5212,7 @@ fn compatCopyOnSelect(
     alloc: Allocator,
     key: []const u8,
     value: ?[]const u8,
-) bool {
+) cli.args.CompatibilityError!bool {
     _ = alloc;
     assert(std.mem.eql(u8, key, "copy-on-select"));
 
@@ -6888,6 +6951,23 @@ pub const Keybinds = struct {
                 .{ .key = .{ .unicode = 'w' }, .mods = .{ .ctrl = true, .shift = true } },
                 .{ .close_tab = .this },
             );
+            // Undo and redo exist in the macOS and Windows applications.
+            // The bindings are performable so that the keys reach the
+            // terminal program when there is nothing to undo or redo.
+            if (comptime builtin.target.os.tag == .windows) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .undo = {} },
+                    .{ .performable = true },
+                );
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } },
+                    .{ .redo = {} },
+                    .{ .performable = true },
+                );
+            }
             try self.set.putFlags(
                 alloc,
                 .{ .key = .{ .physical = .arrow_left }, .mods = .{ .ctrl = true, .shift = true } },
@@ -9534,6 +9614,12 @@ pub const WindowNewTabPosition = enum {
     end,
 };
 
+/// See window-close-tab-focus
+pub const WindowCloseTabFocus = enum {
+    right,
+    left,
+};
+
 /// See macos-dock-drop-behavior
 pub const MacOSDockDropBehavior = enum {
     @"new-tab",
@@ -11302,6 +11388,21 @@ test "compatibility: scrollback-limit renamed to bytes" {
     );
 }
 
+test "compatibility: invalid scrollback-limit reports invalid value" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    var it: TestIterator = .{ .data = &.{"--scrollback-limit=bogus"} };
+    try cfg.loadIter(alloc, &it);
+
+    const diagnostics = cfg._diagnostics.items();
+    try testing.expectEqual(@as(usize, 1), diagnostics.len);
+    try testing.expectEqualStrings("scrollback-limit", diagnostics[0].key);
+    try testing.expect(std.mem.startsWith(u8, diagnostics[0].message, "invalid value"));
+}
+
 test "compatibility: copy-on-select true and false" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -11335,6 +11436,22 @@ test "compatibility: copy-on-select true and false" {
 
         try testing.expectEqual(CopyOnSelect.none, cfg.@"copy-on-select");
     }
+}
+
+test "Windows binds undo and redo by default" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    // A performable binding has no reverse mapping, so look up the keys.
+    const undo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'z' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(undo.value_ptr.leaf.action == .undo);
+    try testing.expect(undo.value_ptr.leaf.flags.performable);
+    const redo = cfg.keybind.set.get(.{ .key = .{ .unicode = 'y' }, .mods = .{ .ctrl = true, .shift = true } }) orelse
+        return error.TestExpectedBinding;
+    try testing.expect(redo.value_ptr.leaf.action == .redo);
+    try testing.expect(redo.value_ptr.leaf.flags.performable);
 }
 
 test "copy-on-select default uses the selection clipboard on Linux and macOS" {
